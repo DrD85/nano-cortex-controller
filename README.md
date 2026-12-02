@@ -101,7 +101,9 @@ A drum machine in the Nano's tempo: 108 grooves in ten styles, two kits computed
 **Lo-Fi**), a groove of its own per looper part. **Press 1** in looper mode for drums on / off, **hold 1** for the
 drum menu: styles, grooves, kit, level, and how a part's first take starts (with the drums, after a bar counted in, on
 the drums' bar lines, or with the first note). **Save loops** writes parts A and B as WAV files to the microSD card
-(`loops/`, with tempo and bars in the name) while the looper plays on. The menu's **Acoustic** kit needs a sample file
+(`loops/`, with tempo and bars in the name) while the looper plays on, and **Load loop** puts a loop from the card
+(a saved one, or one sent from the [Jam Player](https://github.com/DrD85/jam-player) 1.6.0) into a part that is not
+playing – in time with the drums when it is whole bars of the Nano's tempo. The menu's **Acoustic** kit needs a sample file
 that is not part of the release; it stays dimmed without it.
 
 ### Jam tracks and player mode
@@ -342,6 +344,8 @@ such pictures. The photos show the author's boards, with his own presets.
 
 On the 7" board:
 
+- New in 1.3.0: loading a loop on the board by hand (the looper's long tests ran with this build), and sending
+  loops from the Jam Player 1.6.0
 - New in 1.2.0 and not yet played much: the Lo-Fi kit and its grooves, the live spectrum, saving loops (fetching them
   with the Jam Player was only tried against a simulated board), the player mode's song selection
 - The Nano Cortex Editor through the board was tried with the board's ESP32-C6 updated to esp_hosted 2.13.1

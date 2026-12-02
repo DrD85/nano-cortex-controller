@@ -28,7 +28,7 @@ two new starting points, a spring tank (Blossom) and a 70s plate (Mind Hall). In
 |---|---|
 | **Nano over USB** | The Nano is plugged into the board's USB-A socket: no pairing and no Bluetooth window. The cable is also the way for the board's own audio into the Nano. Without a cable, the board looks for the Nano over Bluetooth instead |
 | **Looper** | On the board, recorded from the Nano's sound (USB channels 3/4) and played back into it. Two parts **A** and **B**, record, overdub, play / stop, undo / redo, hold to clear, pause. Loops are rounded to bars of the Nano's tempo; the USB round trip is taken out. Up to 22 s per part. The USB audio path runs from the chip's internal RAM, so a busy screen does not make it skip; if the Nano's USB stream still goes garbled (a robotic sound, even a mild one), the board starts it anew by itself |
-| **Saving loops** | **Save loops** in the drum menu writes parts A and B to the card as WAV files (`loops/`, named with number, tempo and bars) while the looper plays on. The [Jam Player](https://github.com/DrD85/jam-player) 1.5.0 lists them and fetches the new ones over Wi-Fi |
+| **Saving and loading loops** | **Save loops** in the drum menu writes parts A and B to the card as WAV files (`loops/`, named with number, tempo and bars) while the looper plays on. The [Jam Player](https://github.com/DrD85/jam-player) 1.5.0 lists them and fetches the new ones over Wi-Fi. **Load loop** puts a loop from the card – a saved one, or one sent from the Jam Player 1.6.0 (Loops › Send loops) – into a part that is not playing: a loop within 10 ms of whole bars of the Nano's tempo becomes exactly those bars and the drums keep time with it, any other plays at its own length |
 | **Drum machine** | Two computed kits (no sample files) in the Nano's tempo: **Electronic** and **Lo-Fi** (muffled, tape-saturated, for atmospheric loops); the menu's Acoustic kit needs a sample file that is not part of the release and stays dimmed without it. 108 grooves in ten styles (among them Lo-Fi: lo-fi hip-hop, trip-hop, half-time, ambient; and calm ones in 6/8 and 12/8), a groove of its own per looper part, its own level, a count-in, and drums that start with the first take |
 | **Jam player** | WAV backing tracks from a microSD card in **albums** (one folder each), with their **covers**, each one measured and levelled to −21 LUFS, a correction by ear per track. Tracks come onto the card over Wi-Fi: from the [Jam Player](https://github.com/DrD85/jam-player) on a Mac (folders become albums, only new or changed tracks are sent; covers reach the board from version 1.5.0 on) or the board's page `http://nano-board.local` |
 | **Player mode** | Hold footswitch 1: the playing track's cover, title and time, and the album's list beside it. Songs are chosen first and then played: 5 / 7 select the song before / after, 6 plays the selected one (or pauses / plays the one that plays), 3 = the next album, 2 = the list, 1 = jam tracks or phone, 4 = the looper, 8 = back to the presets |
@@ -58,7 +58,7 @@ the loop's end. *(Shortened.)*
 </td>
 <td valign="top">
 
-**Drums** – hold 1 in looper mode: style, groove, kit, how a take starts, **Save loops**.
+**Drums** – hold 1 in looper mode: style, groove, kit, how a take starts, **Save loops**, **Load loop**.
 
 </td>
 </tr>
@@ -175,6 +175,8 @@ writes in the audio path make it lose packets.
 
 ## Not tested yet
 
+- New in 1.3.0: loading a loop on the board by hand (the looper's long tests ran with this build; the loading
+  itself was tested on a computer), and sending loops from the Jam Player 1.6.0
 - New in 1.2.0 and not yet played much: the Lo-Fi kit and its grooves, the live spectrum, saving loops (fetching them
   with the Jam Player was only tried against a simulated board), the player mode's song selection
 - New in 1.1.0 and not yet played much: the gain reduction view and the auto-wah from the playing

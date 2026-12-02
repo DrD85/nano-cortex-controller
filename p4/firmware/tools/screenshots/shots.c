@@ -166,6 +166,30 @@ static ui_loop_t s_fake_loop;
 static ui_jam_t s_fake_jam;
 static ui_net_t s_fake_net;
 static void fake_source(ui_loop_t *l, ui_jam_t *j, ui_net_t *n) { *l = s_fake_loop; *j = s_fake_jam; *n = s_fake_net; }
+// loops on the card for the load-loop drafts (2026-11-28): the Mac's first, then the board's own, newest first; the
+// Nano at 96 BPM, a part holds 22.5 s
+static int s_fake_files_n = 7;
+static int fake_files(ui_loop_file_t *out, int max, unsigned *seq, int *total)
+{
+    static const ui_loop_file_t F[] = {
+        { "Funk Groove E9", 10.0f, 96, 4, UI_LOOP_FILE_OK, false },
+        { "Neo Soul Chords", 11.43f, 84, 0, UI_LOOP_FILE_OK, false },
+        { "Ambient Swell", 7.8f, 0, 0, UI_LOOP_FILE_OK, false },
+        { "Bass Line 44k", 9.2f, 0, 0, UI_LOOP_FILE_FORMAT, false },
+        { "Loop 9 \xC2\xB7 A", 10.0f, 96, 4, UI_LOOP_FILE_OK, true },
+        { "Loop 9 \xC2\xB7 B", 5.0f, 96, 2, UI_LOOP_FILE_OK, true },
+        { "Loop 8 \xC2\xB7 A", 8.0f, 120, 0, UI_LOOP_FILE_OK, true },
+    };
+    int n = s_fake_files_n < max ? s_fake_files_n : max;
+    for (int i = 0; i < n; i++) {   // (whole bars of the Nano's tempo now, within 10 ms - as the board counts them)
+        out[i] = F[i];
+        float bar = s_fake_loop.bpm > 0 ? 240.0f / s_fake_loop.bpm : 0, k = bar > 0 ? roundf(F[i].seconds / bar) : 0;
+        out[i].bars = !F[i].problem && k >= 1 && fabsf(k * bar - F[i].seconds) <= 0.01f ? (uint16_t)k : 0;
+    }
+    *seq = s_fake_loop.files_seq;
+    *total = n;
+    return n;
+}
 static const char *fake_name(int i)
 {
     // (2026-11-27: in albums - the Jam Player's folders; the loose ones first, as the board sorts them)
@@ -534,6 +558,46 @@ int main(void)
     shot("18l-drum-menu-no-card");
     s_fake_loop.save_state = UI_SAVE_NONE;
     loop_poll(NULL);
+    {   // draft A (2026-11-28): "Load loop" in the drum menu - the list, loading into B while A plays, loaded
+        ui_set_loop_files_source(fake_files);
+        float bpm = s_fake_loop.bpm;
+        s_fake_loop.bpm = 96, s_fake_loop.files_seq = 1, s_fake_loop.save_state = UI_SAVE_READY;
+        s_fake_loop.part = 0, s_fake_loop.part_state[0] = UI_LOOP_PLAY, s_fake_loop.part_len_s[0] = 10.0f;
+        s_fake_loop.part_state[1] = UI_LOOP_EMPTY, s_fake_loop.part_len_s[1] = 0, s_fake_loop.next_part = -1, s_fake_loop.paused = false;
+        loop_poll(NULL);
+        shot("load-A-0-drum-menu");
+        loadlist_open();
+        shot("load-A-1-list");
+        s_ll_row_loading = 0;
+        s_fake_loop.load_into = 2, s_fake_loop.load_pct = 45;
+        loop_poll(NULL);
+        shot("load-A-2-loading-into-B");
+        s_fake_loop.load_into = 0, s_fake_loop.part_file[1] = 1, s_fake_loop.part_state[1] = UI_LOOP_STOP, s_fake_loop.part_len_s[1] = 10.0f;
+        loop_poll(NULL);
+        ui_show_message("Funk Groove E9 in part B \xC2\xB7 4 bars - Play starts it");
+        shot("load-A-3-loaded-message");
+        lv_obj_set_hidden(s_toast, true);
+        shot("load-A-4-loaded");
+        // both stopped: both parts can take a loop; the board's Loop 9 A in A
+        s_fake_loop.part_state[0] = UI_LOOP_STOP, s_fake_loop.part_file[0] = 5;
+        loop_poll(NULL);
+        shot("load-A-5-both-stopped");
+        ui_show_message("Neo Soul Chords in part A \xC2\xB7 free (84 BPM, the Nano 96)");
+        shot("load-A-6-free-length-message");
+        lv_obj_set_hidden(s_toast, true);
+        ui_show_message("Part A plays - stop it, or load into part B");
+        shot("load-A-7-part-plays-message");
+        lv_obj_set_hidden(s_toast, true);
+        s_fake_files_n = 0, s_fake_loop.files_seq = 2, s_fake_loop.part_file[0] = s_fake_loop.part_file[1] = 0;
+        loop_poll(NULL);
+        shot("load-A-8-empty");
+        lv_obj_set_hidden(s_loadlist, true);
+        s_fake_files_n = 7, s_fake_loop.files_seq = 3;
+        s_fake_loop.bpm = bpm, s_fake_loop.save_state = UI_SAVE_NONE;
+        s_fake_loop.part_state[0] = UI_LOOP_PLAY, s_fake_loop.part_len_s[0] = 12.0f, s_fake_loop.part_state[1] = UI_LOOP_PLAY;
+        s_fake_loop.part_len_s[1] = 8.0f;
+        loop_poll(NULL);
+    }
     ui_drum_menu_toggle();
     s_fake_loop.part_groove[1] = 60;   // part B with its own groove, and that part chosen in the menu
     loop_poll(NULL);
@@ -543,6 +607,17 @@ int main(void)
     ui_drum_menu_toggle();
     s_drum_edit = -1, s_fake_loop.part_groove[1] = -1;
     loop_poll(NULL);
+    {   // (overview 2026-11-28) the Lo-Fi kit with a Lo-Fi groove, two loops ready to save
+        int was_groove = s_fake_loop.groove, was_kit = s_fake_loop.drum_kit;
+        for (int i = 0; i < DRUM_GROOVE_COUNT; i++) if (!strcmp(DRUM_GROOVES[i].name, "Lo-Fi Hip-Hop")) s_fake_loop.groove = i;
+        s_fake_loop.drum_kit = DRUM_KIT_LOFI, s_fake_loop.save_state = UI_SAVE_READY;
+        loop_poll(NULL);
+        ui_drum_menu_toggle();
+        shot("18m-drum-menu-lofi");
+        ui_drum_menu_toggle();
+        s_fake_loop.groove = was_groove, s_fake_loop.drum_kit = was_kit, s_fake_loop.save_state = UI_SAVE_NONE;
+        loop_poll(NULL);
+    }
     {   // the Level sheet (a tap on OUT): the meter, the preset's kind, what auto level turns - and after a measurement
         s_fake_loop.lv_short = -21.4f, s_fake_loop.lv_mom = -19.8f, s_fake_loop.lv_peak_db = -6.2f;
         s_fake_loop.lv_kind = 2, s_fake_loop.lv_profile = 0, s_fake_loop.lv_base_x10 = -200, s_fake_loop.lv_measuring = -1;

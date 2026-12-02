@@ -9,7 +9,11 @@
 // Serves main/web/upload.html at / and the folder's files at /files/<file> (test files for the page to fetch).
 // The looper's saved loops (main/p4_loops.c, 2026-11-28) from a folder of their own (the card's /sdcard/loops): GET
 // /api/loops, GET /api/loops/<name> (in pieces, X-Size; a name with "(cut)" breaks off halfway, as a lost connection),
-// DELETE /api/loops/<name>, POST /api/time (logged).
+// DELETE /api/loops/<name>, POST /api/time (logged). Loading loops (2026-11-28 draft): PUT /api/loops/<name> as
+// main/p4_net.c loop_put (48 kHz / 16 bit / stereo, no longer than a part: refused before anything is kept), the names
+// of loops from the Mac too (loop_wav_file_ok), and "looper" in GET /api/loops: MOCK_MAX (frames a part holds, default
+// 1079456 = 22.5 s), MOCK_BPM (the Nano's tempo, default 96); MOCK_OLD=1 answers as the firmware before (no "looper",
+// PUT refused with 405).
 // node tools/mock-board/server.js [port] [folder] [loops folder]   (default 8765, $TMPDIR/mock-board, <folder>-loops)
 // (no node on the Mac: ELECTRON_RUN_AS_NODE=1 "/Applications/Jam Player.app/Contents/MacOS/Jam Player" server.js)
 'use strict';
@@ -24,6 +28,11 @@ const loopsDir = path.resolve(process.argv[4] || dir + '-loops');
 fs.mkdirSync(loopsDir, { recursive: true });
 // As loop_wav_name_ok: "Loop <digits> ....wav" of letters, digits, spaces and , . - ( ) - no path, nothing hidden.
 const loopNameOk = n => n.length >= 10 && n.length < 96 && /^Loop \d/.test(n) && /\.wav$/i.test(n) && !n.includes('..') && /^[A-Za-z0-9 ,.()-]+$/.test(n);
+// As loop_wav_file_ok (2026-11-28 draft): also the Mac's names - and , . - ( ) _ & + ', not starting with '.' or ' '.
+const loopFileOk = n => n.length >= 5 && n.length < 96 && /\.wav$/i.test(n) && !n.includes('..') && !/^[. ]/.test(n) && /^[A-Za-z0-9 ,.()_&+'-]+$/.test(n);
+const OLD = process.env.MOCK_OLD === '1';
+const LOOPER = { max: Number(process.env.MOCK_MAX || 1079456), bpm: Number(process.env.MOCK_BPM || 96), beats: 4 };
+const nameOk = OLD ? loopNameOk : loopFileOk;
 const ALBUM_MAX = 60, TITLE_MAX = 78, STAMP_MAX = 40, MAX_TRACKS = 256;   // as main/p4_audio.h
 
 const bytes = s => Buffer.byteLength(s, 'utf8');
@@ -132,6 +141,20 @@ function moveKeys(what, moves) {
   writeKeep(what, out.map(l => l + '\n').join(''));
 }
 
+// A WAV's header (as wav_parse, the first 8 KB): { format, channels, rate, bits, dataOffset, dataBytes, acidBpm } or null.
+function wavHead(b) {
+  if (b.length < 12 || b.toString('latin1', 0, 4) !== 'RIFF' || b.toString('latin1', 8, 12) !== 'WAVE') return null;
+  const w = { format: 0, channels: 0, rate: 0, bits: 0, dataOffset: 0, dataBytes: 0, acidBpm: 0 };
+  for (let p = 12; p + 8 <= Math.min(b.length, 8192);) {
+    const id = b.toString('latin1', p, p + 4), size = b.readUInt32LE(p + 4);
+    if (id === 'fmt ') { w.format = b.readUInt16LE(p + 8); w.channels = b.readUInt16LE(p + 10); w.rate = b.readUInt32LE(p + 12); w.bits = b.readUInt16LE(p + 22); }
+    else if (id === 'acid' && size >= 24) w.acidBpm = b.readFloatLE(p + 28);
+    else if (id === 'data') { w.dataOffset = p + 8; w.dataBytes = size; return w.format ? w : null; }
+    p += 8 + size + (size & 1);
+  }
+  return null;
+}
+
 function body(req, done) {
   const chunks = [];
   req.on('data', c => chunks.push(c));
@@ -166,13 +189,34 @@ http.createServer((req, res) => {
   }
   if (req.method === 'POST' && url === '/api/done') { console.log('done'); return send(res, 200, { ok: true }); }
   if (req.method === 'GET' && url === '/api/loops') {
-    const loops = fs.readdirSync(loopsDir).filter(loopNameOk).map(name => ({ name, size: fs.statSync(path.join(loopsDir, name)).size }));
-    return send(res, 200, { card: true, loops });
+    const loops = fs.readdirSync(loopsDir).filter(nameOk).map(name => ({ name, size: fs.statSync(path.join(loopsDir, name)).size }));
+    return send(res, 200, OLD ? { card: true, loops } : { card: true, looper: LOOPER, loops });
+  }
+  if (raw.startsWith('/api/loops/') && req.method === 'PUT') {   // as main/p4_net.c loop_put
+    if (OLD) { res.writeHead(405); return res.end(); }
+    let name = null;
+    try { name = decodeURIComponent(raw.slice('/api/loops/'.length)); } catch (err) { /* refused below */ }
+    return body(req, b => {
+      if (!name || !loopFileOk(name)) return send(res, 400, { ok: false, error: "not a loop's name" });
+      const w = wavHead(b);
+      let why = null;
+      if (!w) why = 'not a WAV file';
+      else if (w.rate !== 48000 || w.channels !== 2 || w.bits !== 16 || w.format !== 1) why = 'not 48 kHz / 16 bit / stereo';
+      else if (w.dataBytes / 4 > LOOPER.max) why = 'longer than a looper part holds';
+      else if (w.dataBytes / 4 < 4800) why = 'shorter than 0.1 s';
+      else if (w.dataOffset + w.dataBytes > b.length) why = 'the file is shorter than its header says';
+      if (why) { console.log(`loop ${name} refused: ${why}`); return send(res, 400, { ok: false, error: why }); }
+      const tmp = path.join(loopsDir, 'upload.tmp');
+      fs.writeFileSync(tmp, b);
+      fs.renameSync(tmp, path.join(loopsDir, name));
+      console.log(JSON.stringify({ loop: name, bytes: b.length, frames: w.dataBytes / 4, acidBpm: w.acidBpm }));
+      send(res, 200, { ok: true });
+    });
   }
   if (raw.startsWith('/api/loops/') && (req.method === 'GET' || req.method === 'DELETE')) {
     let name = null;
     try { name = decodeURIComponent(raw.slice('/api/loops/'.length)); } catch (err) { /* refused below */ }
-    if (!name || !loopNameOk(name)) return send(res, 400, { ok: false, error: "not a loop's name" });
+    if (!name || !nameOk(name)) return send(res, 400, { ok: false, error: "not a loop's name" });
     const f = path.join(loopsDir, name);
     if (!exists(f)) return send(res, 404, { ok: false, error: 'no such loop' });
     if (req.method === 'DELETE') {

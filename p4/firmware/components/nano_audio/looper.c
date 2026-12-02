@@ -7,7 +7,7 @@
 #define FOLD_PER_FRAME 16       // positions merged per frame (a 20 s loop is merged in 1.25 s)
 #define MIN_LEN_MS 100          // a shorter first take is not accepted (the press is ignored)
 
-enum { FLAG_BAR = 1, FLAG_UNDO = 2, FLAG_REDO = 4 };
+enum { FLAG_BAR = 1, FLAG_UNDO = 2, FLAG_REDO = 4, FLAG_HELD = 8 };
 enum { AFTER_NONE, AFTER_STOP, AFTER_CLEAR };
 
 static inline int16_t sat16(looper_t *lp, float v)
@@ -36,6 +36,9 @@ void looper_init(looper_t *lp, int16_t *mem, uint32_t frames, uint32_t rate)
     atomic_init(&lp->qr, 0);
     atomic_init(&lp->edit, 0);
     atomic_init(&lp->i_quiet, 0);
+    atomic_init(&lp->load, LOOPER_LOAD_NONE);
+    atomic_init(&lp->load_len, 0);
+    atomic_init(&lp->load_bar, 0);
 }
 
 // ---- what a copy of the loop depends on (looper_save_*; audio side) ----
@@ -200,6 +203,7 @@ static void play_from_top(looper_t *lp)
 
 static void handle(looper_t *lp, looper_cmd_t cmd)
 {
+    if (lp->held) return;   // (a loop is being put into the part: nothing starts there meanwhile, looper_load_*)
     switch (cmd) {
     case LOOPER_CMD_REC_DUB:
         switch (lp->st) {
@@ -290,8 +294,64 @@ static void tail_steps(looper_t *lp)
     }
 }
 
+// What another task sees of the part (looper_get_info).
+static void publish(looper_t *lp)
+{
+    atomic_store_explicit(&lp->i_state, lp->st, memory_order_relaxed);
+    atomic_store_explicit(&lp->i_len, lp->len, memory_order_relaxed);
+    atomic_store_explicit(&lp->i_pos, lp->pos, memory_order_relaxed);
+    atomic_store_explicit(&lp->i_passes, lp->passes, memory_order_relaxed);
+    atomic_store_explicit(&lp->i_clipped, lp->clipped, memory_order_relaxed);
+    uint32_t f = (lp->target ? FLAG_BAR : 0) | ((lp->has_layer ? lp->layer_on : lp->st != LOOPER_EMPTY) ? FLAG_UNDO : 0) |
+                 (lp->has_layer && !lp->layer_on ? FLAG_REDO : 0) | (lp->held ? FLAG_HELD : 0);
+    atomic_store_explicit(&lp->i_flags, f, memory_order_release);
+}
+
+// A load another task asked for (looper_load_*), answered at the start of a render: a few fields set, nothing that
+// depends on the loop's length (no loop over its buffer). idle: the part is not played (loop_parts' other part).
+static bool load_poll(looper_t *lp, bool idle)
+{
+    int ld = atomic_load_explicit(&lp->load, memory_order_acquire);
+    if (ld == LOOPER_LOAD_ASK) {
+        bool silent = lp->st == LOOPER_EMPTY || (lp->st == LOOPER_STOP && lp->env <= 0 && lp->after_fade == AFTER_NONE &&
+                                                  lp->dub_env <= 0 && lp->pending_gate < 0);
+        if (!idle && !silent) {
+            atomic_store_explicit(&lp->load, LOOPER_LOAD_REFUSED, memory_order_release);
+            return false;
+        }
+        edit_open(lp);   // (the loop goes: a copy being saved is no longer this loop, looper_save_same)
+        reset(lp);
+        lp->held = true;
+        edit_close(lp);
+        atomic_store_explicit(&lp->load, LOOPER_LOAD_HELD, memory_order_release);   // (the task writes only after this)
+        return true;
+    }
+    if (ld != LOOPER_LOAD_GIVE && ld != LOOPER_LOAD_DROP) return false;
+    edit_open(lp);
+    uint32_t len = atomic_load_explicit(&lp->load_len, memory_order_relaxed);
+    if (ld == LOOPER_LOAD_GIVE && lp->held && lp->st == LOOPER_EMPTY && len && len + 2 * lp->xfade + 64 <= lp->cap) {
+        lp->len = lp->rec_end = len;   // (the loop is whole: nothing to record, no seam to lay - the file has its own)
+        lp->bar = atomic_load_explicit(&lp->load_bar, memory_order_relaxed);
+        lp->latency = atomic_load(&lp->set_latency);   // (its overdubs: a part never played has not taken it yet)
+        lp->pos = 0;
+        lp->st = LOOPER_STOP;          // a stopped loop: Play starts it from the top, faded in (play_from_top)
+        lp->env = lp->env_target = 0;
+        lp->after_fade = AFTER_NONE;
+    }
+    lp->held = false;
+    edit_close(lp);
+    atomic_store_explicit(&lp->load, LOOPER_LOAD_NONE, memory_order_release);
+    return true;
+}
+
+void looper_idle(looper_t *lp)
+{
+    if (load_poll(lp, true)) publish(lp);
+}
+
 void looper_process(looper_t *lp, const float *in, float *out, uint32_t frames)
 {
+    load_poll(lp, false);
     bool open = false;   // (a change of the loop is open in this render: see looper_save_begin)
     for (uint32_t r = atomic_load_explicit(&lp->qr, memory_order_relaxed);
          r != atomic_load_explicit(&lp->qw, memory_order_acquire); r++) {
@@ -384,14 +444,7 @@ void looper_process(looper_t *lp, const float *in, float *out, uint32_t frames)
         }
     }
 
-    atomic_store_explicit(&lp->i_state, lp->st, memory_order_relaxed);
-    atomic_store_explicit(&lp->i_len, lp->len, memory_order_relaxed);
-    atomic_store_explicit(&lp->i_pos, lp->pos, memory_order_relaxed);
-    atomic_store_explicit(&lp->i_passes, lp->passes, memory_order_relaxed);
-    atomic_store_explicit(&lp->i_clipped, lp->clipped, memory_order_relaxed);
-    uint32_t f = (lp->target ? FLAG_BAR : 0) | ((lp->has_layer ? lp->layer_on : lp->st != LOOPER_EMPTY) ? FLAG_UNDO : 0) |
-                 (lp->has_layer && !lp->layer_on ? FLAG_REDO : 0);
-    atomic_store_explicit(&lp->i_flags, f, memory_order_release);
+    publish(lp);
     if (open) edit_close(lp);
     else atomic_store_explicit(&lp->i_quiet, quiet(lp), memory_order_relaxed);
 }
@@ -407,6 +460,7 @@ void looper_get_info(looper_t *lp, looper_info_t *out)
     out->to_bar_line = f & FLAG_BAR;
     out->can_undo = f & FLAG_UNDO;
     out->can_redo = f & FLAG_REDO;
+    out->loading = f & FLAG_HELD;
     out->max_len = lp->cap > 2 * lp->xfade + 64 ? lp->cap - 2 * lp->xfade - 64 : 0;
 }
 
@@ -423,6 +477,7 @@ void looper_command_now(looper_t *lp, looper_cmd_t cmd)
 
 void looper_start_back(looper_t *lp, uint32_t frames_ago, const int16_t *pre, uint32_t n)
 {
+    if (lp->held) return;   // (a loop is being put into the part)
     edit_open(lp);
     start_rec(lp);
     lp->rec_n = frames_ago;
@@ -546,3 +601,31 @@ void looper_save_read(const looper_t *lp, const looper_save_t *s, uint32_t from,
         }
     }
 }
+
+// ---- loading a loop (another task; see looper.h) ----
+
+bool looper_load_ask(looper_t *lp)
+{
+    int st = atomic_load_explicit(&lp->load, memory_order_acquire);
+    if (st != LOOPER_LOAD_NONE && st != LOOPER_LOAD_REFUSED) return false;
+    return atomic_compare_exchange_strong(&lp->load, &st, LOOPER_LOAD_ASK);
+}
+
+int looper_load_state(looper_t *lp) { return atomic_load_explicit(&lp->load, memory_order_acquire); }
+
+bool looper_load_cancel(looper_t *lp)
+{
+    int st = LOOPER_LOAD_ASK;
+    if (atomic_compare_exchange_strong(&lp->load, &st, LOOPER_LOAD_NONE)) return true;
+    if (st == LOOPER_LOAD_REFUSED) return atomic_compare_exchange_strong(&lp->load, &st, LOOPER_LOAD_NONE) || st == LOOPER_LOAD_NONE;
+    return st == LOOPER_LOAD_NONE;
+}
+
+void looper_load_give(looper_t *lp, uint32_t len, uint32_t bar)
+{
+    atomic_store_explicit(&lp->load_len, len, memory_order_relaxed);
+    atomic_store_explicit(&lp->load_bar, bar, memory_order_relaxed);
+    atomic_store_explicit(&lp->load, LOOPER_LOAD_GIVE, memory_order_release);   // (after the loop's frames and these)
+}
+
+void looper_load_drop(looper_t *lp) { atomic_store_explicit(&lp->load, LOOPER_LOAD_DROP, memory_order_release); }

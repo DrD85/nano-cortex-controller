@@ -7464,6 +7464,7 @@ static void on_drum_kit(lv_event_t *e)
 }
 static void on_drum_close(lv_event_t *e) { (void)e; lv_obj_set_hidden(s_drums, true); }
 static void on_drum_save(lv_event_t *e) { (void)e; phone_action(UI_LOOP_SAVE, 0); }
+static void on_drum_load(lv_event_t *e);   // (draft A: "Load loop", below)
 
 // "Save loops" as the board has it: to save, saving (percent; another tap does nothing), saved as they are (a tap
 // says they are on the card already), nothing to save / no card (dimmed).
@@ -7576,8 +7577,10 @@ static void build_drums(lv_obj_t *screen)
     lv_label_set_text(sub, st);
     lv_obj_set_pos(sub, 20, 48);
     close_button(s_drums, DLG_W - 60, 16, on_drum_close, 0);
-    // the loops to the card: beside the close button, as "Look again" in the list of networks
+    // the loops to the card: beside the close button, as "Look again" in the list of networks; and from the card
+    // into a part (draft A, 2026-11-28)
     s_drum_save = small_button(s_drums, DLG_W - 76 - 184, 12, 184, 52, "Save loops", on_drum_save, 0);
+    small_button(s_drums, DLG_W - 76 - 2 * 184 - 8, 12, 184, 52, "Load loop", on_drum_load, 0);
     int lw = 624;   // the left column: the groove, whose it is, styles, grooves
     s_drum_now = label(s_drums, &ui_font_title_26, TEXT);
     lv_obj_set_pos(s_drum_now, 20, 84);
@@ -7622,6 +7625,194 @@ static void build_drums(lv_obj_t *screen)
         lv_obj_add_event_cb(row, on_drum_row, LV_EVENT_CLICKED, (void *)(intptr_t)i);
     }
     lv_obj_set_hidden(s_drums, true);
+}
+
+// ---- loading a loop into a part (draft A, 2026-11-28): "Load loop" in the drum menu ----
+// The loops on the card (p4_loops.c: the ones the Mac sent first, then the board's own, newest first), each with its
+// tempo, its length and how it fits the Nano's tempo now - whole bars (the drums keep to it) or free length - and a
+// button per part. A part's button is filled while the part holds this loop (unchanged since it was loaded), outlined
+// when the loop can go in, dimmed when the part plays (it has to stop first) or the file cannot go into a part. A tap
+// loads it: the button counts the percent meanwhile, the result comes as a message.
+#define LL_ROW_H 64
+#define LL_BTN_W 76
+static lv_obj_t *s_loadlist, *s_ll_list, *s_ll_sub, *s_ll_foot, *s_ll_empty;
+static lv_obj_t *s_ll_btn[UI_LOOP_FILES_MAX][2];
+static int s_ll_btn_key[UI_LOOP_FILES_MAX][2];
+static int s_ll_row_loading = -1;      // the row a load was started from
+static ui_loop_file_t *s_lf;           // the list as the board gave it (LVGL's memory: PSRAM on the board)
+static int s_lf_n = -1, s_lf_total;    // -1: not asked yet
+static unsigned s_lf_seq;
+static float s_lf_bpm = -1;            // the Nano's tempo the list's bars were counted in
+static ui_loop_files_cb s_lf_source;
+
+void ui_set_loop_files_source(ui_loop_files_cb cb) { s_lf_source = cb; }
+
+// The list from the board again when it has a new one (or the tempo changed: the bars). true: it did.
+static bool loop_files_fetch(void)
+{
+    if (!s_lf_source) return false;
+    if (!s_lf) s_lf = lv_malloc(sizeof(ui_loop_file_t) * UI_LOOP_FILES_MAX);
+    if (!s_lf || (s_lf_n >= 0 && s_lf_seq == s_loop.files_seq && s_lf_bpm == s_loop.bpm)) return false;
+    unsigned seq = 0;
+    s_lf_n = s_lf_source(s_lf, UI_LOOP_FILES_MAX, &seq, &s_lf_total);
+    s_lf_seq = seq;
+    s_lf_bpm = s_loop.bpm;
+    return true;
+}
+
+// "96 BPM · 10.0 s · from the Mac"; the fit: "5 BARS" (green), "FREE LENGTH" (amber), or what keeps it out (red)
+static void loop_file_texts(const ui_loop_file_t *f, char *detail, size_t n, char *fit, size_t m, uint32_t *color)
+{
+    char bpm[20] = "";
+    if (f->bpm > 0) snprintf(bpm, sizeof(bpm), fabsf(f->bpm - roundf(f->bpm)) < 0.05f ? "%.0f BPM \xC2\xB7 " : "%.1f BPM \xC2\xB7 ", (double)f->bpm);
+    snprintf(detail, n, "%s%.1f s \xC2\xB7 %s", bpm, (double)f->seconds, f->own ? "saved on the board" : "from the Mac");
+    static const char *const PROBLEM[] = { "", "NOT 48 KHZ / 16 BIT", "LONGER THAN A PART", "TOO SHORT", "NOT READABLE" };
+    if (f->problem && f->problem < sizeof(PROBLEM) / sizeof(PROBLEM[0])) {
+        snprintf(fit, m, "%s", PROBLEM[f->problem]);
+        *color = CAP_RED;
+    } else if (f->bars) {
+        snprintf(fit, m, "%u %s", f->bars, f->bars == 1 ? "BAR" : "BARS");
+        *color = LOOP_GREEN;
+    } else {
+        snprintf(fit, m, "FREE LENGTH");
+        *color = LOOP_AMBER;
+    }
+}
+
+static void on_ll_load(lv_event_t *e)
+{
+    int v = (int)(intptr_t)lv_event_get_user_data(e), i = v >> 1, part = v & 1;
+    if (i < 0 || i >= s_lf_n) return;
+    s_ll_row_loading = i;
+    phone_action(UI_LOOP_LOAD, (int)((s_lf_seq & 0xFFFF) << 16 | 1 << 8 | part << 7 | i));   // (draft A: another tempo plays free)
+}
+static void on_ll_close(lv_event_t *e) { (void)e; lv_obj_set_hidden(s_loadlist, true); }
+
+static void ll_fill(void)
+{
+    lv_obj_clean(s_ll_list);
+    memset(s_ll_btn, 0, sizeof(s_ll_btn));
+    for (int i = 0; i < UI_LOOP_FILES_MAX; i++) s_ll_btn_key[i][0] = s_ll_btn_key[i][1] = -1;
+    const int W = DLG_W - 40 - 2;
+    for (int i = 0; i < s_lf_n; i++) {
+        const ui_loop_file_t *f = &s_lf[i];
+        lv_obj_t *r = lv_obj_create(s_ll_list);
+        lv_obj_remove_style_all(r);
+        lv_obj_set_size(r, W, LL_ROW_H);
+        lv_obj_set_style_bg_color(r, lv_color_hex(SURF), 0);
+        lv_obj_set_style_bg_opa(r, LV_OPA_COVER, 0);
+        lv_obj_set_scrollable(r, false);
+        if (i) {
+            lv_obj_set_style_border_side(r, LV_BORDER_SIDE_TOP, 0);
+            lv_obj_set_style_border_width(r, 1, 0);
+            lv_obj_set_style_border_color(r, lv_color_hex(HAIRLINE), 0);
+        }
+        char detail[64], fit[32];
+        uint32_t color;
+        loop_file_texts(f, detail, sizeof(detail), fit, sizeof(fit), &color);
+        lv_obj_t *t = label(r, &ui_font_title_18, f->problem ? CAPTION : TEXT);
+        lv_obj_set_width(t, W - 2 * LL_BTN_W - 230);
+        lv_label_set_long_mode(t, LV_LABEL_LONG_DOT);
+        lv_label_set_text(t, f->title);
+        lv_obj_set_pos(t, 16, 10);
+        lv_obj_t *d = label(r, &ui_font_14, CAPTION);
+        lv_label_set_text(d, detail);
+        lv_obj_set_pos(d, 16, 36);
+        lv_obj_t *c = label(r, &ui_font_12, color);
+        lv_obj_set_style_text_letter_space(c, 1, 0);
+        lv_label_set_text(c, fit);
+        lv_obj_align(c, LV_ALIGN_RIGHT_MID, -(16 + 2 * LL_BTN_W + 8 + 20), 0);
+        for (int k = 0; k < 2; k++) {
+            lv_obj_t *b = frame_button(r);
+            lv_obj_set_size(b, LL_BTN_W, 48);
+            lv_obj_set_pos(b, W - 16 - (2 - k) * LL_BTN_W - (1 - k) * 8, 8);
+            lv_obj_add_event_cb(b, on_ll_load, LV_EVENT_CLICKED, (void *)(intptr_t)(i << 1 | k));
+            lv_obj_t *l = label(b, &ui_font_title_18, TEXT);
+            lv_label_set_text(l, k ? "B" : "A");
+            lv_obj_center(l);
+            s_ll_btn[i][k] = b;
+        }
+    }
+    set_hidden(s_ll_empty, s_lf_n > 0);
+}
+
+// While it shows (10 times a second): the list as the board has it, each part's button as the parts are.
+static void loadlist_show(void)
+{
+    if (s_loop.files_dirty && !s_loop.files_reading && !s_loop.load_into) phone_action(UI_LOOP_LIST, 0);
+    if (loop_files_fetch()) ll_fill();
+    char text[160];
+    float bpm = s_loop.bpm;
+    if (bpm > 0) snprintf(text, sizeof(text), "Into a part that does not play \xC2\xB7 whole bars of %.0f BPM keep the drums with it, the others play free", (double)bpm);
+    else snprintf(text, sizeof(text), "Into a part that does not play \xC2\xB7 the Nano's tempo is not known: every loop plays free");
+    set_text(s_ll_sub, text);
+    if (s_loop.files_reading) snprintf(text, sizeof(text), "READING THE CARD \xE2\x80\xA6");
+    else if (s_lf_total > s_lf_n && s_lf_n > 0) snprintf(text, sizeof(text), "FROM THE MAC: JAM PLAYER > LOOPS > SEND LOOPS \xC2\xB7 THE %d NEWEST OF %d LOOPS ON THE CARD", s_lf_n, s_lf_total);
+    else snprintf(text, sizeof(text), "FROM THE MAC: JAM PLAYER > LOOPS > SEND LOOPS \xC2\xB7 WI-FI ON IN THE JAM PLAYER \xC2\xB7 %d LOOP%s ON THE CARD", s_lf_n > 0 ? s_lf_n : 0, s_lf_n == 1 ? "" : "S");
+    set_text(s_ll_foot, text);
+    if (!s_loop.load_into) s_ll_row_loading = -1;
+    for (int i = 0; i < s_lf_n && i < UI_LOOP_FILES_MAX; i++) {
+        for (int k = 0; k < 2; k++) {
+            lv_obj_t *b = s_ll_btn[i][k];
+            if (!b) continue;
+            int st = s_loop.part_state[k];
+            bool sounds = s_loop.part == k && (st == UI_LOOP_REC || st == UI_LOOP_PLAY || st == UI_LOOP_DUB);
+            bool holds = s_loop.part_file[k] == i + 1, loading = s_loop.load_into == k + 1 && s_ll_row_loading == i;
+            bool can = !s_lf[i].problem && !sounds;
+            int key = holds | can << 1 | loading << 2 | (loading ? s_loop.load_pct << 3 : 0);
+            if (key == s_ll_btn_key[i][k]) continue;
+            s_ll_btn_key[i][k] = key;
+            style_frame_button(b, PART_TEAL, holds && !loading, !can && !holds);
+            lv_obj_t *l = lv_obj_get_child(b, 0);
+            char t[12];
+            if (loading) snprintf(t, sizeof(t), "%d %%", s_loop.load_pct);
+            else snprintf(t, sizeof(t), "%c", 'A' + k);
+            set_text(l, t);
+            set_color_prop(l, LV_STYLE_TEXT_COLOR, holds && !loading ? ink_for(PART_TEAL) : can || holds ? TEXT : DIMMED);
+            if (can || holds) lv_obj_remove_state(b, LV_STATE_DISABLED);
+            else lv_obj_add_state(b, LV_STATE_DISABLED);
+        }
+    }
+}
+
+static void loadlist_open(void)
+{
+    lv_obj_set_hidden(s_loadlist, false);
+    lv_obj_move_foreground(s_loadlist);
+    if (s_lf_n < 0 && !s_loop.files_reading) phone_action(UI_LOOP_LIST, 0);   // (the first time: read the card)
+    loadlist_show();
+}
+static void on_drum_load(lv_event_t *e) { (void)e; loadlist_open(); }
+
+static void build_loadlist(lv_obj_t *screen)
+{
+    s_loadlist = dialog_full(screen);
+    dialog_title(s_loadlist, "Load a loop");
+    s_ll_sub = label(s_loadlist, HINT_FONT, MUTED);
+    lv_obj_set_width(s_ll_sub, DLG_W - 120);
+    lv_label_set_long_mode(s_ll_sub, LV_LABEL_LONG_DOT);
+    lv_obj_set_pos(s_ll_sub, 20, 48);
+    close_button(s_loadlist, DLG_W - 60, 16, on_ll_close, 0);
+    s_ll_list = lv_obj_create(s_loadlist);
+    lv_obj_remove_style_all(s_ll_list);
+    lv_obj_set_pos(s_ll_list, 20, 84);
+    lv_obj_set_size(s_ll_list, DLG_W - 40, 6 * LL_ROW_H + 2);
+    lv_obj_set_style_bg_color(s_ll_list, lv_color_hex(SURF), 0);
+    lv_obj_set_style_bg_opa(s_ll_list, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(s_ll_list, 1, 0);
+    lv_obj_set_style_border_color(s_ll_list, lv_color_hex(HAIRLINE), 0);
+    lv_obj_set_style_radius(s_ll_list, RADIUS, 0);
+    lv_obj_set_style_clip_corner(s_ll_list, true, 0);
+    lv_obj_set_flex_flow(s_ll_list, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_scroll_dir(s_ll_list, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(s_ll_list, LV_SCROLLBAR_MODE_OFF);
+    s_ll_empty = label(s_loadlist, HINT_FONT, CAPTION);
+    lv_label_set_text(s_ll_empty, "No loops on the card yet: save them here (Save loops), or send them from the Mac.");
+    lv_obj_set_pos(s_ll_empty, 40, 104);
+    s_ll_foot = label(s_loadlist, &ui_font_12, CAPTION);
+    lv_obj_set_style_text_letter_space(s_ll_foot, 1, 0);
+    lv_obj_set_pos(s_ll_foot, 20, 84 + 6 * LL_ROW_H + 2 + 16);
+    lv_obj_set_hidden(s_loadlist, true);
 }
 
 // The top bar's player field with a jam track (when the jam tracks are its source).
@@ -8175,6 +8366,7 @@ static void loop_poll(lv_timer_t *t)
     if (s_drums && !lv_obj_is_hidden(s_drums)) { s_loop = l; drum_menu_show(); }
     if (s_set_page[SET_WIFI] && !lv_obj_is_hidden(s_settings) && s_set_topic == SET_WIFI) show_wifi_page();
     s_loop = l;
+    if (s_loadlist && !lv_obj_is_hidden(s_loadlist)) loadlist_show();   // (draft A)
     s_jam_st = j;
     cover_refresh(j.cover_seq);
     if (!lv_obj_is_hidden(s_loopbar)) show_loopbar();
@@ -8817,6 +9009,7 @@ void ui_init(ui_command_cb on_command, ui_param_cb on_param, ui_text_cb on_text)
     build_jam(screen);
     build_netlist(screen);
     build_drums(screen);
+    build_loadlist(screen);   // (draft A: over the drum menu)
     build_level_sheet(screen);
     build_toast(screen);
     build_splash(screen);

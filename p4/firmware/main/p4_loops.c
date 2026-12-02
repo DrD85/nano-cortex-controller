@@ -22,11 +22,22 @@
 //
 // The sound while saving is looked at and logged (p4_audio_marks): frames that went out late, packets skipped,
 // frames missing in the capture, the longest render of the mix.
+//
+// Loading (2026-11-28 draft): a loop from the card into a part - the board's own loops and the ones the Jam Player
+// sends (PUT /api/loops/<name>). The list is read by a task of its own (no card on the screen's task); a load is a task
+// like the save, low on core 1: the file's header is checked (48 kHz, 16 bit, stereo - the Mac converts anything else
+// before it sends; no longer than a part holds), the audio side empties the part and holds it empty
+// (looper_load_ask - only a part that does not sound), the loop is read from the card in pieces of 32 KB into one
+// buffer and copied into the part's memory, the task sleeping a tick between two pieces, and the audio side takes it
+// in one render (looper_load_give): a stopped loop, Play starts it. Within 10 ms of whole bars of the Nano's tempo it is
+// made exactly those bars (loop_wav_fit) and the drums keep to it; else it is free length - or, when the caller says
+// so (draft B), refused if the file names another tempo. One card job at a time: a save, a load or reading the list.
 #include <dirent.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <time.h>
@@ -36,10 +47,12 @@
 #include "esp_timer.h"
 #include "esp_vfs_fat.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "loop_wav.h"
 #include "p4_audio.h"
 #include "ui.h"
+#include "wav.h"
 
 static const char *TAG = "p4_loops";
 
@@ -50,11 +63,13 @@ static const char *TAG = "p4_loops";
 #define CARD_SPARE (1024 * 1024)      // left free on the card
 #define TMP_PATH P4_LOOPS_DIR "/save.tmp"
 
-static atomic_int s_busy, s_pct;
+enum { BUSY_NONE, BUSY_SAVE, BUSY_LOAD, BUSY_LIST };
+static atomic_int s_busy, s_pct;   // BUSY_*, percent of the job
 static atomic_bool s_saved[2];        // the part was saved ...
 static atomic_uint s_saved_edit[2];   // ... at this change count (looper_edit_count: unchanged since = the same loop)
 static atomic_uint s_saved_number[2];
 static atomic_bool s_time_known;
+static atomic_bool s_list_dirty = true;   // the folder changed since the list was read (a save, an upload, a delete)
 
 enum { JOB_SAVE, JOB_EMPTY, JOB_BUSY, JOB_SAME, JOB_SAVED, JOB_CHANGED, JOB_FAILED };
 
@@ -76,7 +91,7 @@ void p4_loops_set_time(int64_t unix_s, int utc_minutes)
 int p4_loops_state(int *percent)
 {
     *percent = atomic_load(&s_pct);
-    if (atomic_load(&s_busy)) return P4_SAVE_BUSY;
+    if (atomic_load(&s_busy) == BUSY_SAVE) return P4_SAVE_BUSY;
     loop_parts_t *P = p4_loop_parts();
     if (!P) return P4_SAVE_NONE;
     bool any = false, unsaved = false;
@@ -333,19 +348,345 @@ static void save_task(void *arg)
     char msg[120];
     run_save(msg, sizeof(msg));
     ESP_LOGI(TAG, "%s", msg);
-    atomic_store(&s_busy, 0);
+    atomic_store(&s_busy, BUSY_NONE);
+    atomic_store(&s_list_dirty, true);   // (the list of loops shows the new ones)
     ui_show_message(msg);
     vTaskDelete(NULL);
 }
 
 void p4_loops_save(void)
 {
-    int idle = 0;
-    if (!atomic_compare_exchange_strong(&s_busy, &idle, 1)) return;   // (saving already)
+    int idle = BUSY_NONE;
+    if (!atomic_compare_exchange_strong(&s_busy, &idle, BUSY_SAVE)) {   // (saving already: nothing)
+        if (idle == BUSY_LOAD) ui_show_message("A loop is being loaded - save when it is in its part");
+        return;
+    }
     atomic_store(&s_pct, 0);
     // low, on core 1 with the mixer: it renders whenever it has to, the copy only fills the gaps
     if (xTaskCreatePinnedToCore(save_task, "loop_save", 6144, NULL, 2, NULL, 1) != pdPASS) {
-        atomic_store(&s_busy, 0);
+        atomic_store(&s_busy, BUSY_NONE);
         ui_show_message("The board is short of memory - loops not saved");
     }
 }
+
+// ---- loading a loop into a part (2026-11-28 draft) ----
+
+#define LIST_MAX P4_LOOP_FILES_MAX   // loops in the list (the newest of the board's own after the ones from the Mac)
+#define NAMES_MAX 256                // names looked at
+#define HEAD_BYTES 8192              // a WAV's header is looked for in this much (the Mac's: 512 bytes, afconvert's 4 KB)
+#define LOAD_PIECE (32 * 1024)       // bytes read from the card at a time
+#define HOLD_WAIT_MS 500             // the audio side answers within a render; no answer: the Nano's sound does not run
+
+static SemaphoreHandle_t s_list_lock;
+static p4_loop_file_t *s_list;       // PSRAM
+static int s_list_n, s_list_total;
+static atomic_uint s_list_seq;
+static char s_part_file[2][LOOP_WAV_NAME_MAX];   // the file a part holds as it was loaded ...
+static atomic_uint s_part_file_edit[2];         // ... while its change count is this one
+static atomic_bool s_part_file_set[2];
+static atomic_int s_load_part = -1;
+
+void p4_loops_init(void) { if (!s_list_lock) s_list_lock = xSemaphoreCreateMutex(); }
+
+uint32_t p4_loops_max_frames(void)
+{
+    loop_parts_t *P = p4_loop_parts();
+    if (!P) return 0;
+    looper_info_t li;
+    looper_get_info(&P->part[0], &li);
+    return li.max_len;
+}
+
+// the Mac's loops first (by name), then the board's own, newest first (A before B)
+static int by_order(const void *a, const void *b)
+{
+    const p4_loop_file_t *x = a, *y = b;
+    if (x->own != y->own) return x->own ? 1 : -1;
+    if (x->own && x->number != y->number) return x->number < y->number ? 1 : -1;
+    return strcasecmp(x->name, y->name);
+}
+
+// A file's header: its format, the frames the file really holds, the tempo it says. false: not a WAV.
+static bool look_at(FILE *f, const char *name, uint8_t *head, p4_loop_file_t *out, wav_info_t *wi)
+{
+    size_t got = fread(head, 1, HEAD_BYTES, f);
+    if (!wav_parse(head, got, wi)) return false;
+    struct stat st;
+    if (fstat(fileno(f), &st) == 0 && st.st_size > (off_t)wi->data_offset) {   // (a file cut short: what is there)
+        uint64_t there = (uint64_t)st.st_size - wi->data_offset;
+        if (there < wi->data_bytes && wi->block_align) wi->frames = (uint32_t)(there / wi->block_align);
+    }
+    out->frames = wi->frames;
+    out->bpm = loop_wav_tempo(head, got, name);
+    out->problem = P4_LOOP_OK;
+    if (wi->rate != RATE || wi->channels != 2 || wi->bits != 16 || wi->is_float) out->problem = P4_LOOP_FORMAT;
+    else if (wi->frames > p4_loops_max_frames()) out->problem = P4_LOOP_LONG;
+    else if (wi->frames < RATE / 10) out->problem = P4_LOOP_SHORT;
+    return true;
+}
+
+static void run_list(void)
+{
+    p4_loop_file_t *all = heap_caps_calloc(NAMES_MAX, sizeof(p4_loop_file_t), MALLOC_CAP_SPIRAM);
+    p4_loop_file_t *list = heap_caps_calloc(LIST_MAX, sizeof(p4_loop_file_t), MALLOC_CAP_SPIRAM);
+    uint8_t *head = heap_caps_malloc(HEAD_BYTES, MALLOC_CAP_SPIRAM);
+    int n = 0, total = 0;
+    if (all && list && head && p4_jam_card()) {
+        DIR *d = opendir(P4_LOOPS_DIR);
+        struct dirent *e;
+        while (d && (e = readdir(d))) {   // the names first: sorted, then only the first LIST_MAX are opened
+            if (!loop_wav_file_ok(e->d_name)) continue;
+            total++;
+            if (n == NAMES_MAX) continue;
+            p4_loop_file_t *f = &all[n++];
+            strlcpy(f->name, e->d_name, sizeof(f->name));
+            loop_wav_title(f->title, sizeof(f->title), f->name, &f->own);
+            f->number = loop_wav_number(f->name);
+        }
+        if (d) closedir(d);
+        qsort(all, n, sizeof(all[0]), by_order);
+        if (n > LIST_MAX) n = LIST_MAX;
+        for (int i = 0; i < n; i++) {
+            p4_loop_file_t *f = &list[i];
+            *f = all[i];
+            char path[sizeof(P4_LOOPS_DIR) + LOOP_WAV_NAME_MAX + 2];
+            snprintf(path, sizeof(path), P4_LOOPS_DIR "/%s", f->name);
+            FILE *fp = fopen(path, "rb");
+            wav_info_t wi;
+            if (!fp || !look_at(fp, f->name, head, f, &wi)) f->problem = P4_LOOP_UNREADABLE;
+            if (fp) fclose(fp);
+            atomic_store(&s_pct, (i + 1) * 100 / n);
+            vTaskDelay(1);   // (the screen and the rest of the core between two files)
+        }
+    }
+    free(all);
+    free(head);
+    xSemaphoreTake(s_list_lock, portMAX_DELAY);
+    p4_loop_file_t *old = s_list;
+    s_list = list, s_list_n = list ? n : 0, s_list_total = total;
+    atomic_fetch_add(&s_list_seq, 1);
+    xSemaphoreGive(s_list_lock);
+    free(old);
+    ESP_LOGI(TAG, "loops on the card: %d (%d listed)", total, s_list_n);
+}
+
+int p4_loops_files(p4_loop_file_t *out, int max, unsigned *seq, int *total)
+{
+    if (!s_list_lock) return 0;
+    xSemaphoreTake(s_list_lock, portMAX_DELAY);
+    int n = s_list_n < max ? s_list_n : max;
+    if (n > 0) memcpy(out, s_list, sizeof(*out) * n);
+    if (seq) *seq = atomic_load(&s_list_seq);
+    if (total) *total = s_list_total;
+    xSemaphoreGive(s_list_lock);
+    return n;
+}
+
+unsigned p4_loops_files_seq(bool *dirty)
+{
+    if (dirty) *dirty = atomic_load(&s_list_dirty);
+    return atomic_load(&s_list_seq);
+}
+
+void p4_loops_changed(void) { atomic_store(&s_list_dirty, true); }
+
+int p4_loops_part_file(int part)
+{
+    loop_parts_t *P = p4_loop_parts();
+    if (!P || part < 0 || part > 1 || !s_list_lock || !atomic_load(&s_part_file_set[part])) return -1;
+    if (looper_edit_count(&P->part[part]) != atomic_load(&s_part_file_edit[part])) return -1;   // (changed since)
+    int at = -1;
+    xSemaphoreTake(s_list_lock, portMAX_DELAY);
+    for (int i = 0; i < s_list_n && at < 0; i++)
+        if (!strcmp(s_list[i].name, s_part_file[part])) at = i;
+    xSemaphoreGive(s_list_lock);
+    return at;
+}
+
+typedef struct {
+    char name[LOOP_WAV_NAME_MAX];
+    int part;
+    bool other_tempo_ok;
+} load_req_t;
+
+// The part held: LOOPER_LOAD_HELD, LOOPER_LOAD_REFUSED (it sounds), or -1 (no answer: the audio does not run).
+static int hold(looper_t *lp)
+{
+    if (!looper_load_ask(lp)) return -1;
+    for (int waited = 0; waited < HOLD_WAIT_MS; waited += 5) {
+        int st = looper_load_state(lp);
+        if (st == LOOPER_LOAD_HELD) return st;
+        if (st == LOOPER_LOAD_REFUSED) {
+            looper_load_cancel(lp);
+            return st;
+        }
+        vTaskDelay(pdMS_TO_TICKS(5));
+    }
+    if (looper_load_cancel(lp)) return -1;
+    return looper_load_state(lp) == LOOPER_LOAD_HELD ? LOOPER_LOAD_HELD : -1;   // (answered just now)
+}
+
+static void wait_taken(looper_t *lp)
+{
+    for (int waited = 0; waited < HOLD_WAIT_MS && looper_load_state(lp) != LOOPER_LOAD_NONE; waited += 5) vTaskDelay(pdMS_TO_TICKS(5));
+}
+
+static void run_load(const load_req_t *r, char *msg, size_t n)
+{
+    loop_parts_t *P = p4_loop_parts();
+    const char part = 'A' + r->part;
+    char title[48];
+    bool own;
+    loop_wav_title(title, sizeof(title), r->name, &own);
+    if (!P) { snprintf(msg, n, "The looper has no memory: nothing loaded"); return; }
+    if (!p4_jam_card()) { snprintf(msg, n, p4_jam_card_unreadable() ? "The card needs FAT32" : "No microSD card in the board"); return; }
+    char path[sizeof(P4_LOOPS_DIR) + LOOP_WAV_NAME_MAX + 2];
+    snprintf(path, sizeof(path), P4_LOOPS_DIR "/%s", r->name);
+    FILE *f = fopen(path, "rb");
+    if (!f) { snprintf(msg, n, "%s is not on the card any more", title); return; }
+    uint8_t *buf = heap_caps_aligned_alloc(64, LOAD_PIECE > HEAD_BYTES ? LOAD_PIECE : HEAD_BYTES, MALLOC_CAP_SPIRAM);
+    if (!buf) { fclose(f); snprintf(msg, n, "The board is short of memory - not loaded"); return; }
+    p4_loop_file_t info = { 0 };
+    wav_info_t wi;
+    bool wav = look_at(f, r->name, buf, &info, &wi);
+    float nano = p4_nano_tempo();
+    uint32_t bar = p4_looper_bar_now(), len = 0;
+    unsigned bars = wav && !info.problem ? loop_wav_fit(info.frames, bar, &len) : 0;
+    p4_sound_marks_t m0, m1;
+    int64_t t0 = 0;
+    looper_t *lp = &P->part[r->part];
+    if (!wav || info.problem) {
+        if (!wav || info.problem == P4_LOOP_UNREADABLE) snprintf(msg, n, "%s is not a WAV file the board can read", title);
+        else if (info.problem == P4_LOOP_FORMAT) snprintf(msg, n, "%s: not 48 kHz / 16 bit stereo - send it from the Mac", title);
+        else if (info.problem == P4_LOOP_SHORT) snprintf(msg, n, "%s is shorter than 0.1 s", title);
+        else snprintf(msg, n, "%s is %.1f s - a part holds %.1f s", title, info.frames / (float)RATE, p4_loops_max_frames() / (float)RATE);
+        goto out;
+    }
+    if (!bars && info.bpm > 0 && bar && !r->other_tempo_ok) {   // (draft B: a loop of another tempo is refused)
+        snprintf(msg, n, "%s is %.0f BPM, the Nano %.0f - set the tempo first", title, info.bpm, nano);
+        goto out;
+    }
+    int held = hold(lp);
+    if (held != LOOPER_LOAD_HELD) {
+        if (held == LOOPER_LOAD_REFUSED) snprintf(msg, n, "Part %c plays - stop it, or load into part %c", part, 'A' + (r->part ^ 1));
+        else snprintf(msg, n, "No sound from the Nano: the looper is not running");
+        goto out;
+    }
+    // held: the part's memory is this task's until it is given or dropped
+    p4_audio_marks(&m0, true);
+    t0 = esp_timer_get_time();
+    uint32_t want = len < info.frames ? len : info.frames, at = 0;
+    bool ok = fseek(f, (long)wi.data_offset, SEEK_SET) == 0;
+    while (ok && at < want) {
+        uint32_t k = want - at;
+        if (k > LOAD_PIECE / 4) k = LOAD_PIECE / 4;
+        ok = fread(buf, 4, k, f) == k;
+        if (!ok) break;
+        memcpy(lp->base + 2 * (size_t)at, buf, (size_t)k * 4);   // (PSRAM to PSRAM; the audio side does not read it now)
+        at += k;
+        atomic_store(&s_pct, (int)((uint64_t)at * 100 / len));
+        vTaskDelay(1);   // (the screen and the rest of the core between two pieces)
+    }
+    if (ok && len > at) memset(lp->base + 2 * (size_t)at, 0, (size_t)(len - at) * 4);   // (up to the bar line: silence)
+    if (!ok) {
+        looper_load_drop(lp);
+        wait_taken(lp);
+        snprintf(msg, n, "Could not read %s from the card - part %c is empty", title, part);
+    } else {
+        looper_load_give(lp, len, bars ? bar : 0);
+        wait_taken(lp);
+        uint32_t edit = looper_edit_count(lp);
+        strlcpy(s_part_file[r->part], r->name, sizeof(s_part_file[0]));
+        atomic_store(&s_part_file_edit[r->part], edit);
+        atomic_store(&s_part_file_set[r->part], true);
+        if (own) {   // the board's own loop, unchanged: "Save loops" does not save it twice
+            atomic_store(&s_saved_edit[r->part], edit);
+            atomic_store(&s_saved_number[r->part], loop_wav_number(r->name));
+            atomic_store(&s_saved[r->part], true);
+        } else {
+            atomic_store(&s_saved[r->part], false);
+        }
+        if (bars) snprintf(msg, n, "%s in part %c \xC2\xB7 %u %s - Play starts it", title, part, bars, bars == 1 ? "bar" : "bars");
+        else if (info.bpm > 0 && bar) snprintf(msg, n, "%s in part %c \xC2\xB7 free (%.0f BPM, the Nano %.0f)", title, part, info.bpm, nano);
+        else snprintf(msg, n, "%s in part %c \xC2\xB7 free length, %.1f s", title, part, len / (float)RATE);
+    }
+    p4_audio_marks(&m1, false);
+    ESP_LOGI(TAG, "load %s into part %c: %u frames (%u bars) in %u ms; the sound meanwhile: %u frames late, %u packets skipped, "
+             "%u capture frames missing, longest mix render %u us", r->name, part, (unsigned)len, bars,
+             (unsigned)((esp_timer_get_time() - t0) / 1000), (unsigned)(m1.late_frames - m0.late_frames), (unsigned)(m1.skipped - m0.skipped),
+             (unsigned)(m1.short_frames - m0.short_frames), (unsigned)m1.mix_max_us);
+out:
+    free(buf);
+    fclose(f);
+}
+
+static void load_task(void *arg)
+{
+    load_req_t *r = arg;
+    char msg[160];
+    run_load(r, msg, sizeof(msg));
+    free(r);
+    ESP_LOGI(TAG, "%s", msg);
+    atomic_store(&s_load_part, -1);
+    atomic_store(&s_busy, BUSY_NONE);
+    ui_show_message(msg);
+    vTaskDelete(NULL);
+}
+
+static void list_task(void *arg)
+{
+    (void)arg;
+    atomic_store(&s_list_dirty, false);   // (a change while it reads makes it dirty again)
+    run_list();
+    atomic_store(&s_busy, BUSY_NONE);
+    vTaskDelete(NULL);
+}
+
+void p4_loops_list(void)
+{
+    int idle = BUSY_NONE;
+    if (!s_list_lock || !atomic_compare_exchange_strong(&s_busy, &idle, BUSY_LIST)) return;
+    atomic_store(&s_pct, 0);
+    if (xTaskCreatePinnedToCore(list_task, "loop_list", 6144, NULL, 2, NULL, 1) != pdPASS) atomic_store(&s_busy, BUSY_NONE);
+}
+
+void p4_loops_load(unsigned seq, int index, int part, bool other_tempo_ok)
+{
+    if (part < 0 || part > 1 || !s_list_lock) return;
+    load_req_t *r = heap_caps_calloc(1, sizeof(*r), MALLOC_CAP_SPIRAM);
+    if (!r) return;
+    r->part = part, r->other_tempo_ok = other_tempo_ok;
+    xSemaphoreTake(s_list_lock, portMAX_DELAY);
+    bool same = (atomic_load(&s_list_seq) & 0xFFFF) == (seq & 0xFFFF) && index >= 0 && index < s_list_n;
+    if (same) strlcpy(r->name, s_list[index].name, sizeof(r->name));
+    xSemaphoreGive(s_list_lock);
+    if (!same) {
+        free(r);
+        ui_show_message("The list of loops changed - choose again");
+        return;
+    }
+    int idle = BUSY_NONE;
+    if (!atomic_compare_exchange_strong(&s_busy, &idle, BUSY_LOAD)) {
+        free(r);
+        ui_show_message(idle == BUSY_SAVE ? "The loops are being saved - load when it is done" : "The card is busy - try again");
+        return;
+    }
+    atomic_store(&s_pct, 0);
+    atomic_store(&s_load_part, part);
+    // low, on core 1 with the mixer (as the save): it renders whenever it has to, the copy only fills the gaps
+    if (xTaskCreatePinnedToCore(load_task, "loop_load", 6144, r, 2, NULL, 1) != pdPASS) {
+        free(r);
+        atomic_store(&s_load_part, -1);
+        atomic_store(&s_busy, BUSY_NONE);
+        ui_show_message("The board is short of memory - not loaded");
+    }
+}
+
+int p4_loops_load_state(int *percent)
+{
+    *percent = atomic_load(&s_pct);
+    return atomic_load(&s_busy) == BUSY_LOAD ? atomic_load(&s_load_part) : -1;
+}
+
+bool p4_loops_listing(void) { return atomic_load(&s_busy) == BUSY_LIST; }
+bool p4_loops_loading(void) { return atomic_load(&s_busy) == BUSY_LOAD; }

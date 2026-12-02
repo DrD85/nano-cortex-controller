@@ -58,6 +58,33 @@ enum { P4_SAVE_NONE, P4_SAVE_READY, P4_SAVE_BUSY, P4_SAVE_DONE, P4_SAVE_NO_CARD 
                                                                                      // saved as it is / no card (= UI_SAVE_*)
 int p4_loops_state(int *percent);                   // P4_SAVE_* (the screen asks 10 times a second); percent while saving
 void p4_loops_set_time(int64_t unix_s, int utc_minutes);   // the Jam Player's clock (Wi-Fi): names with the date
+// Loading a loop into a part (2026-11-28 draft): the WAVs in /sdcard/loops - the board's own and the ones the Jam
+// Player sent (PUT /api/loops/<name>) - listed by a task (p4_loops_list), one loaded into a part that does not sound
+// by a task (p4_loops_load); results as messages.
+#define P4_LOOP_FILES_MAX 48
+enum { P4_LOOP_OK, P4_LOOP_FORMAT, P4_LOOP_LONG, P4_LOOP_SHORT, P4_LOOP_UNREADABLE };   // what keeps a file from a part
+typedef struct {
+    char name[96];                  // the file (LOOP_WAV_NAME_MAX)
+    char title[48];                 // "Loop 7 · A", "Funk Groove E9"
+    uint32_t frames;
+    float bpm;                      // the tempo the file says (0 = none)
+    unsigned number;                // the board's own: its save's number
+    bool own;                       // saved by the board ("Save loops"), else sent from the Mac
+    uint8_t problem;                // P4_LOOP_*
+} p4_loop_file_t;
+void p4_loops_init(void);                           // before the screen asks
+void p4_loops_list(void);                           // the folder read again (a task; the list's number goes up)
+int p4_loops_files(p4_loop_file_t *out, int max, unsigned *seq, int *total);   // a copy of the list: the Mac's first, then the newest
+unsigned p4_loops_files_seq(bool *dirty);           // the list's number; dirty: the folder changed since it was read
+void p4_loops_changed(void);                        // (p4_net.c: a loop came or went)
+// Entry `index` of list `seq` into part 0 / 1. other_tempo_ok false: a file that names another tempo than the Nano's
+// and is no whole bars of it is refused (draft B), else it is loaded as free length (draft A).
+void p4_loops_load(unsigned seq, int index, int part, bool other_tempo_ok);
+int p4_loops_load_state(int *percent);              // the part being loaded (-1 none), percent
+int p4_loops_part_file(int part);                   // the list entry a part holds, unchanged since it was loaded (-1)
+bool p4_loops_listing(void);
+bool p4_loops_loading(void);                        // (p4_net.c: no upload / delete of a loop meanwhile)
+uint32_t p4_loops_max_frames(void);                 // the longest loop a part holds (0: no looper)
 // shared with p4_loops.c (p4_audio.c)
 loop_parts_t *p4_loop_parts(void);                  // NULL: the looper has no memory
 uint32_t p4_looper_bar_now(void);                   // frames per bar in the Nano's tempo now (0 = none)

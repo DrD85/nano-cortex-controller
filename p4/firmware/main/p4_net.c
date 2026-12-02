@@ -598,7 +598,8 @@ static esp_err_t loop_refuse(httpd_req_t *req, const char *status, const char *w
 }
 
 // "/api/loops/Loop%200007%20A%2C%20120%20BPM%2C%204%20bars.wav" -> the path of "Loop 0007 A, 120 BPM, 4 bars.wav";
-// false: not a loop's name (loop_wav_name_ok: no path, nothing hidden - nothing outside the loops folder).
+// false: not a loop's name (loop_wav_file_ok: no path, nothing hidden - nothing outside the loops folder; since the
+// 2026-11-28 draft also the names of loops sent from the Mac, "Funk Groove E9.wav").
 static bool loop_path(const char *uri, char *path)
 {
     char name[LOOP_WAV_NAME_MAX];
@@ -614,27 +615,33 @@ static bool loop_path(const char *uri, char *path)
     }
     if (*p && *p != '?') return false;
     name[k] = 0;
-    if (!loop_wav_name_ok(name)) return false;
+    if (!loop_wav_file_ok(name)) return false;
     snprintf(path, LOOP_PATH, P4_LOOPS_DIR "/%s", name);
     return true;
 }
 
-// GET /api/loops: {"card":true,"loops":[{"name":"Loop 0007 A, 120 BPM, 4 bars.wav","size":1536512}, ...]} - the WAVs
-// in /sdcard/loops (a file being written is save.tmp until it is whole: not in the list), in the card's order (the
-// names sort by their number).
+// GET /api/loops: {"card":true,"looper":{"max":1079456,"bpm":120.00,"beats":4},"loops":[{"name":"Loop 0007 A, 120 BPM,
+// 4 bars.wav","size":1536512}, ...]} - the WAVs in /sdcard/loops (a file being written is save.tmp / upload.tmp until
+// it is whole: not in the list), in the card's order (the board's own names sort by their number). "looper" (2026-11-28
+// draft): the longest loop a part holds (frames at 48 kHz), the Nano's tempo now (0 = not known) and the beats of a
+// bar - the Jam Player checks a loop against them before it sends it.
 static esp_err_t loops(httpd_req_t *req)
 {
     touch();
     httpd_resp_set_type(req, "application/json");
     bool card = p4_jam_card();
-    httpd_resp_sendstr_chunk(req, card ? "{\"card\":true,\"loops\":[" : "{\"card\":false,\"loops\":[");
+    char head[128];
+    float bpm = p4_nano_tempo();
+    snprintf(head, sizeof(head), "{\"card\":%s,\"looper\":{\"max\":%lu,\"bpm\":%.2f,\"beats\":%d},\"loops\":[", card ? "true" : "false",
+             (unsigned long)p4_loops_max_frames(), bpm >= 30 && bpm <= 300 ? (double)bpm : 0.0, p4_looper_beats());
+    httpd_resp_sendstr_chunk(req, head);
     DIR *d = card ? opendir(P4_LOOPS_DIR) : NULL;
     struct dirent *e;
     int n = 0;
     while (d && (e = readdir(d))) {
         char path[LOOP_PATH], line[40];
         struct stat st;
-        if (!loop_wav_name_ok(e->d_name)) continue;
+        if (!loop_wav_file_ok(e->d_name)) continue;
         snprintf(path, sizeof(path), P4_LOOPS_DIR "/%.*s", LOOP_WAV_NAME_MAX - 1, e->d_name);   // (checked: shorter)
         if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) continue;
         httpd_resp_sendstr_chunk(req, n++ ? ",{\"name\":" : "{\"name\":");
@@ -683,15 +690,88 @@ static esp_err_t loop_get(httpd_req_t *req)
     return httpd_resp_send_chunk(req, NULL, 0);
 }
 
-// DELETE /api/loops/<name>
+// DELETE /api/loops/<name> (not while the board loads a loop: it may be that file)
 static esp_err_t loop_delete(httpd_req_t *req)
 {
     touch();
     char path[LOOP_PATH];
     if (!p4_jam_card()) return loop_refuse(req, "503 Service Unavailable", "no microSD card in the board");
     if (!loop_path(req->uri, path)) return loop_refuse(req, "400 Bad Request", "not a loop's name");
+    if (p4_loops_loading()) return loop_refuse(req, "409 Conflict", "the board is loading a loop - try again");
     if (remove(path) != 0) return loop_refuse(req, "404 Not Found", "no such loop");
+    p4_loops_changed();
     ESP_LOGI(TAG, "deleted %s", path);
+    return httpd_resp_sendstr(req, "{\"ok\":true}");
+}
+
+// PUT /api/loops/<name>: a loop from the Jam Player (2026-11-28 draft) into /sdcard/loops - a WAV of 48 kHz, 16 bit,
+// stereo (the Mac converts anything else before it sends) no longer than a looper part holds, checked on its header
+// before anything goes to the card; written as upload.tmp and named when it is whole (one of the same name is
+// replaced). Playing goes on, as for covers (a loop is no jam track); refused while the board loads a loop (that file
+// may be the one it reads). The board's list of loops reads the folder again when it is next shown.
+#define LOOP_HEAD_CHECK 8192   // the header is looked at once this much has come (afconvert's is 4 KB)
+static esp_err_t loop_put(httpd_req_t *req)
+{
+    touch();
+    char path[LOOP_PATH];
+    if (!p4_jam_card()) return loop_refuse(req, "503 Service Unavailable", "no microSD card in the board");
+    if (!loop_path(req->uri, path)) return loop_refuse(req, "400 Bad Request", "not a loop's name");
+    if (p4_loops_loading()) return loop_refuse(req, "409 Conflict", "the board is loading a loop - try again");
+    uint32_t max = p4_loops_max_frames();
+    if (!max) return loop_refuse(req, "503 Service Unavailable", "the board's looper has no memory");
+    size_t total = req->content_len;
+    uint64_t card_total = 0, card_free = 0;
+    esp_vfs_fat_info("/sdcard", &card_total, &card_free);
+    if (total < 44 || total > (size_t)max * 4 + 16384) return loop_refuse(req, "413 Content Too Large", "longer than a looper part holds");
+    if (total + 1024 * 1024 > card_free) return loop_refuse(req, "507 Insufficient Storage", "not enough room on the card");
+    mkdir(P4_LOOPS_DIR, 0775);   // (an existing folder stays as it is)
+    char *buf = heap_caps_aligned_alloc(64, RECV_CHUNK, MALLOC_CAP_SPIRAM);   // (cache-line aligned: the card's DMA)
+    FILE *f = buf ? fopen(P4_LOOPS_DIR "/upload.tmp", "wb") : NULL;
+    if (!f) {
+        free(buf);
+        return loop_refuse(req, "500 Internal Server Error", "could not write to the card");
+    }
+    setvbuf(f, NULL, _IONBF, 0);   // (the 64 KB pieces go to the file system as they are)
+    size_t got = 0, fill = 0;
+    const char *why = NULL;
+    bool checked = false;
+    while (!why && got < total) {
+        int n = httpd_req_recv(req, buf + fill, total - got < RECV_CHUNK - fill ? total - got : RECV_CHUNK - fill);
+        if (n == HTTPD_SOCK_ERR_TIMEOUT) continue;
+        if (n <= 0) {
+            why = "transfer broke off";
+            break;
+        }
+        fill += n;
+        got += n;
+        if (!checked && (fill >= LOOP_HEAD_CHECK || got == total)) {   // (the first piece: the buffer holds all that came)
+            wav_info_t wi;
+            checked = true;
+            if (!wav_parse((const uint8_t *)buf, fill, &wi)) why = "not a WAV file";
+            else if (wi.rate != 48000 || wi.channels != 2 || wi.bits != 16 || wi.is_float) why = "not 48 kHz / 16 bit / stereo";
+            else if (wi.frames > max) why = "longer than a looper part holds";
+            else if (wi.frames < 4800) why = "shorter than 0.1 s";
+            else if ((uint64_t)wi.data_offset + wi.data_bytes > total) why = "the file is shorter than its header says";
+        }
+        if (!why && (fill == RECV_CHUNK || got == total)) {
+            if (fwrite(buf, 1, fill, f) != fill) why = "could not write to the card";
+            fill = 0;
+        }
+        touch();
+    }
+    bool ok = fclose(f) == 0 && !why;
+    free(buf);
+    if (!ok) {
+        remove(P4_LOOPS_DIR "/upload.tmp");
+        return loop_refuse(req, "400 Bad Request", why ? why : "could not write to the card");
+    }
+    remove(path);   // (a new version replaces the old one: FAT's rename would not)
+    if (rename(P4_LOOPS_DIR "/upload.tmp", path) != 0) {
+        remove(P4_LOOPS_DIR "/upload.tmp");
+        return loop_refuse(req, "500 Internal Server Error", "could not name the file");
+    }
+    p4_loops_changed();
+    ESP_LOGI(TAG, "received loop %s (%u KB)", path, (unsigned)(total / 1024));
     return httpd_resp_sendstr(req, "{\"ok\":true}");
 }
 
@@ -732,6 +812,7 @@ static void http_start(void)
         { .uri = "/api/loops", .method = HTTP_GET, .handler = loops },
         { .uri = "/api/loops/*", .method = HTTP_GET, .handler = loop_get },
         { .uri = "/api/loops/*", .method = HTTP_DELETE, .handler = loop_delete },
+        { .uri = "/api/loops/*", .method = HTTP_PUT, .handler = loop_put },
         { .uri = "/api/time", .method = HTTP_POST, .handler = set_time },
     };
     const size_t count = sizeof(uris) / sizeof(uris[0]);

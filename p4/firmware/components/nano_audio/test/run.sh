@@ -17,6 +17,9 @@ cc $FLAGS test/test_spectrum.c spectrum.c -lm -o "${OUT}_spectrum"
 # Saving a part while the audio runs (the copy is the loop exactly, or it says it changed); its WAV header and name
 cc $FLAGS test/test_save.c loop_parts.c looper.c drum_machine.c drum_lofi.c drum_grooves.c loop_wav.c wav.c -lm -o "${OUT}_save"
 "${OUT}_save"
+# Loading a loop from the card into a part (held, filled, given in one render; the part that plays untouched)
+cc $FLAGS test/test_load.c loop_parts.c looper.c drum_machine.c drum_lofi.c drum_grooves.c loop_wav.c -lm -o "${OUT}_load"
+"${OUT}_load"
 # A take started back at the bar line holds exactly what was played
 cc $FLAGS test/test_backdated.c loop_parts.c looper.c drum_machine.c drum_lofi.c drum_grooves.c -lm -o "${OUT}_backdated"
 echo "== takes started back at the drums' bar line"

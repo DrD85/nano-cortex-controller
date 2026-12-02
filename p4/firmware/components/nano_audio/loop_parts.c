@@ -107,6 +107,7 @@ static int64_t since_bar(loop_parts_t *p, uint32_t k)
 static void start_on_bar(loop_parts_t *p, const float *in, uint32_t k)
 {
     looper_t *cur = &p->part[p->active];
+    if (cur->held) return;   // (a loop is being put into it: looper_load_*)
     uint32_t bar = atomic_load(&p->bar_frames);
     int64_t since = since_bar(p, k);
     uint32_t lat = atomic_load(&cur->set_latency);
@@ -198,7 +199,12 @@ static void switch_part(loop_parts_t *p, uint32_t at)
 void loop_parts_process(loop_parts_t *p, const float *in, float *out, uint32_t frames)
 {
     drum_machine_t *d = p->drums;
+    // A loop from the card into a part (looper_load_*, 2026-11-28 draft): the part that does not play answers here;
+    // a part held for it is not switched to (a waiting switch is called off) and starts no take.
+    looper_idle(&p->part[p->active ^ 1]);
+    if (p->next >= 0 && p->part[p->next].held) p->next = -1;
     int want = atomic_exchange(&p->want_part, -1);
+    if (want >= 0 && want != p->active && p->part[want].held) want = -1;
     if (want >= 0) {
         looper_t *cur = &p->part[p->active];
         if (want == p->active) {
@@ -232,6 +238,7 @@ void loop_parts_process(loop_parts_t *p, const float *in, float *out, uint32_t f
 
     // the count-in: one bar of the drums (or four clicks when they are off), then the first take
     int take = atomic_exchange(&p->want_take, 0);
+    if (p->part[p->active].held && (take > 0 || p->counting || p->armed)) take = -1;   // (calls a count-in / arming off)
     uint32_t bar = atomic_load(&p->bar_frames);
     if (take == -1) p->counting = 0, p->armed = false, p->click_next = -1;
     if (take == 3) p->armed = true;
@@ -322,9 +329,10 @@ void loop_parts_process(loop_parts_t *p, const float *in, float *out, uint32_t f
             bool wrapped = cur->passes != passes;
             done += n;
             // the part was emptied (its take undone, or cleared) while the other one has a loop: that one plays again,
-            // from the top - so undoing a fresh part B goes back to A
+            // from the top - so undoing a fresh part B goes back to A. (Not when it was emptied for a loop from the card:
+            // it stays the part, held, looper_load_*.)
             looper_t *other = &p->part[p->active ^ 1];
-            if (before != LOOPER_EMPTY && cur->st == LOOPER_EMPTY && other->st != LOOPER_EMPTY && other->st != LOOPER_REC) {
+            if (before != LOOPER_EMPTY && cur->st == LOOPER_EMPTY && !cur->held && other->st != LOOPER_EMPTY && other->st != LOOPER_REC) {
                 p->next = p->active ^ 1;
                 switch_part(p, done);
                 continue;

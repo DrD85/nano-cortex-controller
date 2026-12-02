@@ -373,6 +373,9 @@ typedef enum {
     UI_LEVEL_SET,                        // the Level sheet's choice: kind | profile << 4 | (Clean base x 10 + 1000) << 8 (kept)
     UI_LEVEL_MEASURE,                    // 1: measure the next 4 s of played sound, 0: stop
     UI_LOOP_SAVE,                        // the looper's parts to the card as WAV files ("Save loops" in the drum menu)
+    UI_LOOP_LIST,                        // the loops on the card read again (2026-11-28 draft)
+    UI_LOOP_LOAD,                        // a loop of the list into a part: list number (16 bits) << 16 | other tempo
+                                         // allowed << 8 | part << 7 | entry (2026-11-28 draft)
 } ui_phone_action_t;
 // value: UI_PHONE_VOLUME / UI_JAM_VOLUME / UI_JAM_LEVEL dB x 10 (the level: correction of the current jam track),
 // UI_PHONE_MUTE_TUNER / UI_LOOP_BARS / UI_NET_ON 0 / 1, UI_JAM_PLAY the track (0-based). Called from the LVGL task.
@@ -426,6 +429,12 @@ typedef struct {
     bool acoustic_kit;          // the acoustic kit's samples are there
     int part_groove[2];         // the parts' own grooves (-1 = the common one)
     int save_state, save_pct;   // saving the loops to the card: UI_SAVE_*, percent while it saves
+    // P4: loops from the card into the parts (2026-11-28 draft; the list itself: ui_set_loop_files_source)
+    unsigned files_seq;         // the list's number: a new one, the screen asks for the list again
+    bool files_dirty;           // the folder changed since it was read (the screen asks for UI_LOOP_LIST)
+    bool files_reading;         // ... it is being read
+    int load_into, load_pct;    // a loop is being loaded into part A / B: 1 / 2 (0 none); percent
+    int part_file[2];           // the list entry + 1 each part holds, unchanged since it was loaded (0 none)
     // the Level sheet (the Nano's sound on USB 3/4, BS.1770): -100 = nothing played
     float lv_short, lv_mom, lv_peak_db;   // the last 3 s, the last 0.4 s, the highest sample peak of the last 3 s
     int lv_kind, lv_profile, lv_base_x10; // what the preset is (UI_LEVEL_SET), the listening profile, Clean's level
@@ -464,6 +473,20 @@ typedef struct {
     struct { char ssid[33]; int8_t rssi; bool secure; } scan[16];
 } ui_net_t;
 typedef void (*ui_loop_source_cb)(ui_loop_t *loop, ui_jam_t *jam, ui_net_t *net);
+// P4: the loops on the card that can go into a part (2026-11-28 draft) - the board's own ("Save loops") and the ones
+// the Jam Player sent; the Mac's first, then the newest.
+#define UI_LOOP_FILES_MAX 48
+enum { UI_LOOP_FILE_OK, UI_LOOP_FILE_FORMAT, UI_LOOP_FILE_LONG, UI_LOOP_FILE_SHORT, UI_LOOP_FILE_UNREADABLE };
+typedef struct {
+    char title[48];             // "Loop 7 · A", "Funk Groove E9"
+    float seconds, bpm;         // its length; the tempo the file says (0 = none)
+    uint16_t bars;              // whole bars of the Nano's tempo now (0 = free length there)
+    uint8_t problem;            // UI_LOOP_FILE_*: what keeps it from a part
+    bool own;                   // saved by the board, else sent from the Mac
+} ui_loop_file_t;
+// Fills out (max entries), returns the count; *seq the list's number (UI_LOOP_LOAD names it), *total the loops on the card.
+typedef int (*ui_loop_files_cb)(ui_loop_file_t *out, int max, unsigned *seq, int *total);
+void ui_set_loop_files_source(ui_loop_files_cb cb);
 typedef const char *(*ui_jam_name_cb)(int i);
 typedef void (*ui_jam_note_cb)(int i, char *out, size_t n);   // the track list's note: "-17.3 LUFS · +1.5"
 void ui_set_loop_source(ui_loop_source_cb source, ui_jam_name_cb names, ui_jam_note_cb notes);

@@ -104,7 +104,9 @@ und **Lo-Fi**), ein eigener Groove pro Looper-Part. **1 drücken** im Looper-Mod
 **1 halten** öffnet das Drum-Menü: Stile, Grooves, Kit, Pegel und wie der erste Take eines Parts beginnt (mit den
 Drums, nach einem eingezählten Takt, auf den Taktstrichen der Drums oder mit der ersten Note). **Save loops** schreibt
 die Parts A und B als WAV-Dateien auf die microSD-Karte (`loops/`, mit Tempo und Takten im Namen), während der Looper
-weiterspielt. Das **Acoustic**-Kit im Menü braucht eine Sample-Datei, die nicht zum Release gehört; ohne sie bleibt
+weiterspielt, und **Load loop** lädt einen Loop von der Karte (einen gespeicherten oder einen vom
+[Jam Player](https://github.com/DrD85/jam-player) 1.6.0 geschickten) in einen Part, der gerade nicht spielt – im Takt
+der Drums, wenn er ganze Takte im Tempo des Nano lang ist. Das **Acoustic**-Kit im Menü braucht eine Sample-Datei, die nicht zum Release gehört; ohne sie bleibt
 es gedimmt.
 
 ### Jam-Tracks und Player-Modus
@@ -349,6 +351,8 @@ Folgen solcher Bilder. Die Fotos zeigen die Boards des Autors, mit seinen eigene
 
 Beim 7"-Board:
 
+- Neu in 1.3.0: einen Loop am Board von Hand laden (die langen Looper-Tests liefen mit diesem Build) und das Schicken
+  von Loops aus dem Jam Player 1.6.0
 - Neu in 1.2.0 und noch wenig gespielt: das Lo-Fi-Kit und seine Grooves, das Live-Spektrum, das Speichern von Loops
   (das Abholen mit dem Jam Player wurde nur gegen ein simuliertes Board probiert), die Song-Auswahl im Player-Modus
 - Der Nano Cortex Editor über das Board wurde mit einem ESP32-C6 auf esp_hosted 2.13.1 probiert

@@ -56,3 +56,20 @@ below. They come from measurements, mostly of 2026-11-19 / 26 / 27 / 28 (see UPS
    anything near the audio path also one run of about 10 minutes, and one that saves loops when it touches the
    looper's buffers.
 4. Only then commit.
+
+## What is known about the last lost packets (2026-11-28, analysis of looper test runs 2-32)
+
+- Every loss is exactly one packet, always packet 0 of a transfer ("Q1" capture / "K1" playback): the interrupt that
+  re-arms the next isochronous transfer was 1-2 microframes late. 35 of 36 events (runs 20-32) fell inside an LVGL
+  render window, mostly 6-11 ms after it began (the frame write-back), and 61 % within 0.5 s of a footswitch action.
+- **Q is harmless, K is audible:** after a missing capture packet the Nano sends the held samples in the next packets
+  (extra 7-frame packets, ~6 frames per Q); a skipped playback packet drops 6 frames of the board's sound.
+- **Which stream loses, and how often, is set at each stream start** by the random offset between the capture and
+  playback transfer boundaries. So two test runs per build do not decide anything: compare builds over 8 or more
+  stream starts (a soak that restarts the streams every 30-60 s).
+- Ranked next steps (not done yet): fix the offset (align both streams' transfers in `_buffer_fill`, run the pipe
+  callbacks after the channel loop in `intr_hdlr_main`); the idle task's watchdog path in flash on core 0
+  (`esp_task_wdt_reset` in a critical section); pin every task that need not be on core 0 to core 1 (app, footswitch,
+  app_tx, nano_tx, ble_start, midi_switch, cover_task, the timer task); BUF_NC after the offset fix; finally keep the
+  isochronous channels running across transfers (the deadline from ~100 µs to >= 1 ms). Scripts:
+  not part of the repository.

@@ -52,6 +52,7 @@ typedef struct {
     uint32_t max_len;         // longest possible loop
     bool to_bar_line;         // the first take goes on to the bar line
     bool can_undo, can_redo;
+    bool loading;             // held empty while a loop from the card is put in (looper_load_*)
     uint32_t passes;          // times the loop has wrapped since its length was fixed
     uint32_t clipped;         // samples that were clipped (loop too loud)
 } looper_info_t;
@@ -98,6 +99,13 @@ typedef struct {
     // nothing writes it now. `editing`: audio side only, how deep the change that is open now is nested.
     _Atomic uint32_t edit, i_quiet;
     uint8_t editing;
+
+    // Loading a loop from the card (looper_load_*, 2026-11-28 draft): `load` is the handshake with the task that
+    // loads (LOOPER_LOAD_*), load_len / load_bar what it hands over. held: audio side only - the part is kept empty
+    // while that task fills its buffer (no command, no take starts in it).
+    _Atomic int load;
+    _Atomic uint32_t load_len, load_bar;
+    bool held;
 } looper_t;
 
 // mem: frames * 4 int16 (two stereo buffers of `frames` frames each).
@@ -147,3 +155,26 @@ void looper_save_read(const looper_t *lp, const looper_save_t *s, uint32_t from,
 bool looper_save_same(looper_t *lp, const looper_save_t *s);
 // The change count now (another task: "this loop is still the one saved").
 uint32_t looper_edit_count(looper_t *lp);
+
+// ---- loading a loop (2026-11-28 draft) ----
+// Another task puts a loop from the card into a part; the audio side never waits for it and never reads what is
+// half written:
+//  1. looper_load_ask: at its next render the audio side empties the part - only if it does not sound now (empty, or
+//     stopped and faded out; the part loop_parts does not play: always) - and holds it empty: no command, no take, no
+//     switch to it starts anything there. looper_load_state then says LOOPER_LOAD_HELD, or LOOPER_LOAD_REFUSED (it
+//     sounds: nothing was changed).
+//  2. Held: the task writes the loop into lp->base, frames 0 .. len - 1 (stereo int16), in pieces as it likes.
+//  3. looper_load_give: the audio side takes it in one render - a stopped loop of len frames (bar: frames per bar it
+//     is whole bars of, 0 = free length), Play starts it from the top (faded in). looper_load_drop instead lets the
+//     part go, empty. The state is LOOPER_LOAD_NONE again once the audio side has done it.
+// len at most looper_get_info().max_len. A held part stays held until it is given or dropped.
+enum { LOOPER_LOAD_NONE, LOOPER_LOAD_ASK, LOOPER_LOAD_HELD, LOOPER_LOAD_REFUSED, LOOPER_LOAD_GIVE, LOOPER_LOAD_DROP };
+bool looper_load_ask(looper_t *lp);        // false: a load of this part is under way already
+int looper_load_state(looper_t *lp);       // LOOPER_LOAD_*
+// An ask not answered (the audio does not run) or refused: withdrawn. false: it was answered with HELD meanwhile -
+// then give or drop.
+bool looper_load_cancel(looper_t *lp);
+void looper_load_give(looper_t *lp, uint32_t len, uint32_t bar);
+void looper_load_drop(looper_t *lp);
+// Audio side (loop_parts): a part that is not played this render - its load asks are answered, its info kept.
+void looper_idle(looper_t *lp);

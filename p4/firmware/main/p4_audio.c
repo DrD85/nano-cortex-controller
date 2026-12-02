@@ -34,6 +34,7 @@
 #include "p4_net.h"
 #include "p4_spectrum.h"
 #include "loudness.h"
+#include "loop_wav.h"
 #include "uac2_host.h"
 #include "ui.h"
 
@@ -781,6 +782,8 @@ static void on_phone(ui_phone_action_t action, int value)
     case UI_LEVEL_SET: level_set(value); return;
     case UI_LEVEL_MEASURE: level_measure(value != 0); return;
     case UI_LOOP_SAVE: p4_loops_save(); return;
+    case UI_LOOP_LIST: p4_loops_list(); return;
+    case UI_LOOP_LOAD: p4_loops_load((unsigned)value >> 16, value & 0x7F, (value >> 7) & 1, (value >> 8) & 1); return;
     case UI_BRIGHTNESS_KEEP: board_set_brightness(value, true); return;
     default: return;
     }
@@ -980,6 +983,27 @@ static void health_cb(void *arg)
 // After ui_init: the phone's field shows "not connected" until the ESP32 reports a phone.
 static void loop_source(ui_loop_t *l, ui_jam_t *j, ui_net_t *n);
 
+// The loops on the card for the screen's list (2026-11-28 draft): whole bars counted in the Nano's tempo now.
+static int loop_files(ui_loop_file_t *out, int max, unsigned *seq, int *total)
+{
+    p4_loop_file_t *l = heap_caps_malloc(sizeof(*l) * P4_LOOP_FILES_MAX, MALLOC_CAP_SPIRAM);
+    if (!l) return 0;
+    int n = p4_loops_files(l, max < P4_LOOP_FILES_MAX ? max : P4_LOOP_FILES_MAX, seq, total);
+    uint32_t bar = p4_looper_bar_now(), len;
+    for (int i = 0; i < n; i++) {
+        ui_loop_file_t *u = &out[i];
+        memset(u, 0, sizeof(*u));
+        strlcpy(u->title, l[i].title, sizeof(u->title));
+        u->seconds = l[i].frames / 48000.0f;
+        u->bpm = l[i].bpm;
+        u->bars = l[i].problem ? 0 : (uint16_t)loop_wav_fit(l[i].frames, bar, &len);
+        u->problem = l[i].problem;   // (UI_LOOP_FILE_* follow P4_LOOP_*)
+        u->own = l[i].own;
+    }
+    free(l);
+    return n;
+}
+
 void p4_audio_show(void)
 {
     ui_set_phone(&s_phone);
@@ -1016,7 +1040,9 @@ void p4_audio_show(void)
     s_looper_ready = true;
     ESP_LOGI(TAG, "looper: two parts of %u s (%u KB PSRAM), %u KB PSRAM left", (unsigned)(frames / 48000),
              (unsigned)(frames * per_frame / 1024), (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
+    p4_loops_init();
     ui_set_loop_source(loop_source, p4_jam_name, p4_jam_note);
+    ui_set_loop_files_source(loop_files);
     ui_set_cover_source(p4_cover_copy);
     lvgl_port_lock(0);
     lv_display_add_event_cb(lv_display_get_default(), on_draw, LV_EVENT_RENDER_START, NULL);
@@ -1322,6 +1348,13 @@ static void loop_source(ui_loop_t *l, ui_jam_t *j, ui_net_t *n)
         }
     }
     l->save_state = p4_loops_state(&l->save_pct);   // (UI_SAVE_* follow P4_SAVE_*)
+    bool dirty;   // loading a loop (2026-11-28 draft)
+    l->files_seq = p4_loops_files_seq(&dirty);
+    l->files_dirty = dirty;
+    l->files_reading = p4_loops_listing();
+    l->load_into = p4_loops_load_state(&l->load_pct) + 1;
+    l->part_file[0] = p4_loops_part_file(0) + 1;
+    l->part_file[1] = p4_loops_part_file(1) + 1;
     l->drums_ready = s_drums_ready;
     l->drum_sync = s_drum_sync;
     l->count_in = s_count_in;

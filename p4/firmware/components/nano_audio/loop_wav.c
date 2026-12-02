@@ -88,3 +88,82 @@ bool loop_wav_name_ok(const char *name)
     }
     return true;
 }
+
+// ---- loading (2026-11-28 draft) ----
+
+bool loop_wav_file_ok(const char *name)
+{
+    size_t n = strlen(name);
+    if (n < 5 || n >= LOOP_WAV_NAME_MAX || strcasecmp(name + n - 4, ".wav") || name[0] == '.' || name[0] == ' ' || strstr(name, ".."))
+        return false;
+    for (const char *c = name; *c; c++) {
+        bool ok = (*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9') || strchr(" ,.-()_&+'", *c);
+        if (!ok) return false;
+    }
+    return true;
+}
+
+static uint32_t rd32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+
+float loop_wav_tempo(const uint8_t *head, size_t n, const char *name)
+{
+    if (head && n >= 12 && !memcmp(head, "RIFF", 4) && !memcmp(head + 8, "WAVE", 4)) {
+        for (size_t p = 12; p + 8 <= n;) {
+            uint32_t size = rd32(head + p + 4);
+            if (!memcmp(head + p, "data", 4)) break;
+            if (!memcmp(head + p, "acid", 4) && size >= 24 && p + 8 + 24 <= n) {
+                float bpm;
+                uint32_t v = rd32(head + p + 8 + 20);
+                memcpy(&bpm, &v, 4);
+                if (bpm >= 30 && bpm <= 300) return bpm;
+                break;
+            }
+            if (size > n) break;
+            p += 8 + (size_t)size + (size & 1);
+        }
+    }
+    // "... 96 BPM ...", "96bpm", "96.5 BPM": the number right before "bpm"
+    for (const char *c = name; c && *c; c++) {
+        if (strncasecmp(c, "bpm", 3)) continue;
+        const char *e = c;
+        while (e > name && e[-1] == ' ') e--;
+        const char *b = e;
+        while (b > name && ((b[-1] >= '0' && b[-1] <= '9') || b[-1] == '.')) b--;
+        if (b == e) continue;
+        float bpm = strtof(b, NULL);
+        if (bpm >= 30 && bpm <= 300) return bpm;
+    }
+    return 0;
+}
+
+unsigned loop_wav_fit(uint32_t frames, uint32_t bar, uint32_t *len)
+{
+    *len = frames;
+    if (!bar || !frames) return 0;
+    uint32_t bars = (frames + bar / 2) / bar;
+    if (!bars || bars > 999) return 0;
+    int64_t off = (int64_t)bars * bar - frames;
+    if (off < -480 || off > 480) return 0;   // (10 ms, as the board names a saved loop's bars: p4_loops.c describe)
+    *len = bars * bar;
+    return bars;
+}
+
+void loop_wav_title(char *out, size_t n, const char *name, bool *from_board)
+{
+    unsigned number = loop_wav_number(name);
+    bool own = false;   // the board's own: "Loop 0007 A, ..." (the part's letter after the number)
+    const char *after = name;
+    if (number) {
+        after = name + 5;
+        while (*after >= '0' && *after <= '9') after++;
+        own = after[0] == ' ' && (after[1] == 'A' || after[1] == 'B') && after[2] == ',';
+    }
+    if (from_board) *from_board = own;
+    if (own) {
+        snprintf(out, n, "Loop %u \xC2\xB7 %c", number, after[1]);
+        return;
+    }
+    size_t len = strlen(name);
+    int k = (int)(len >= 4 && !strcasecmp(name + len - 4, ".wav") ? len - 4 : len);
+    snprintf(out, n, "%.*s", k, name);
+}

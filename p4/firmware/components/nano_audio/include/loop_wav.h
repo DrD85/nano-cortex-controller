@@ -34,3 +34,18 @@ unsigned loop_wav_number(const char *name);
 // digits, spaces and , . - ( ) only, shorter than LOOP_WAV_NAME_MAX - no path, nothing hidden.
 #define LOOP_WAV_NAME_MAX 96
 bool loop_wav_name_ok(const char *name);
+
+// ---- loading a loop into a part (2026-11-28 draft): the board's own loops and the ones the Jam Player sends ----
+// A loop file in the loops folder: <name>.wav of letters, digits, spaces and , . - ( ) _ & + ' only, not starting with
+// '.' or a space, shorter than LOOP_WAV_NAME_MAX - no path, nothing hidden (the board's own names are such names too).
+bool loop_wav_file_ok(const char *name);
+// The tempo a loop's file says (0 = none): its "acid" chunk (the board's own loops, many DAWs) in the first n bytes of
+// the file, else "<number> BPM" in its name (any case, "96bpm" too), 30-300.
+float loop_wav_tempo(const uint8_t *head, size_t n, const char *name);
+// How a loop of `frames` fits bars of `bar` frames (the Nano's tempo now; 0 = not known): whole bars when it is
+// within 10 ms of them - *len is then exactly those bars (the file cut, or padded with silence, at its end) - else
+// free length (0 bars, *len = frames). Returns the bars.
+unsigned loop_wav_fit(uint32_t frames, uint32_t bar, uint32_t *len);
+// What the board's list shows of a loop's file: "Loop 0007 A, 120 BPM, 4 bars, ....wav" -> "Loop 7 · A" (*from_board
+// true), "Funk Groove E9.wav" -> "Funk Groove E9".
+void loop_wav_title(char *out, size_t n, const char *name, bool *from_board);
