@@ -21,6 +21,7 @@ typedef void (*TaskFunction_t)(void *);
 void vTaskDelay(TickType_t ticks);
 TickType_t xTaskGetTickCount(void);
 int xTaskCreate(TaskFunction_t function, const char *name, uint32_t stack, void *arg, int priority, void *handle);
+#define xTaskCreatePinnedToCore(function, name, stack, arg, priority, handle, core) xTaskCreate(function, name, stack, arg, priority, handle)
 
 // Settings store
 typedef uint32_t nvs_handle_t;

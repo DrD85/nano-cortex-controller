@@ -178,7 +178,7 @@ void midi_switches_start(footswitch_cb on_event, footswitch_learn_cb on_learn)
     }
 #ifndef NANO_WEB
     s_queue = xQueueCreate(16, sizeof(ev_t));
-    xTaskCreate(worker_task, "midi_switch", 3072, NULL, 5, NULL);
+    xTaskCreatePinnedToCore(worker_task, "midi_switch", 3072, NULL, 5, NULL, 1);   // (core 1: see REALTIME.md)
 #else
     const esp_timer_create_args_t timer = { .callback = timer_cb, .name = "midi_switch" };
     esp_timer_create(&timer, &s_timer);

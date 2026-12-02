@@ -54,12 +54,29 @@ static esp_err_t init_i2c(void)
     return i2c_new_master_bus(&bus, &s_i2c);
 }
 
+// The backlight off at the very start of the firmware (2026-12-02, the user's video: about 1.5 s of white after
+// switching on - the light is on while the pin is low, an unset pin is low, and the panel shows white until it is set
+// up): a constructor runs before app_main and the drivers, right after the chip's own start.
+#include "hal/gpio_ll.h"
+#include "esp_rom_gpio.h"
+#include "soc/gpio_sig_map.h"
+__attribute__((constructor)) static void backlight_off_early(void)
+{
+    gpio_ll_set_level(&GPIO, LCD_BACKLIGHT, 1);
+    esp_rom_gpio_pad_select_gpio(LCD_BACKLIGHT);
+    esp_rom_gpio_connect_out_signal(LCD_BACKLIGHT, SIG_GPIO_OUT_IDX, false, false);
+    gpio_ll_output_enable(&GPIO, LCD_BACKLIGHT);
+}
+
 static void backlight(bool on)
 {
-    const gpio_config_t io = { .pin_bit_mask = 1ULL << LCD_BACKLIGHT, .mode = GPIO_MODE_OUTPUT };
-    gpio_config(&io);
     // The backlight is on while the pin is LOW: Waveshare's BSP (1.0.4 and 3.0.1) drives it by PWM with
     // output_invert, 100 % = low. (Brightness by LEDC later: Settings > Display - inverted as well.)
+    // The level before the output (2026-12-02): an output that is switched on first drives low for a moment - the
+    // light came on. (backlight_off_early has held the pin high since the start.)
+    gpio_set_level(LCD_BACKLIGHT, !on);
+    const gpio_config_t io = { .pin_bit_mask = 1ULL << LCD_BACKLIGHT, .mode = GPIO_MODE_OUTPUT };
+    gpio_config(&io);
     gpio_set_level(LCD_BACKLIGHT, !on);
 }
 

@@ -78,7 +78,8 @@ Presets. In der Standard-Anordnung mit acht Feldern:
 | **Player** | Jam-Tracks / Telefon | Songliste | nächstes Album | Looper | vorherigen wählen | gewählten spielen | nächsten wählen | zurück |
 
 - Ein Preset-Schalter kann ein **zweites Preset** tragen, geladen, wenn der Schalter nach langem Drücken losgelassen
-  wird (dazu seine Kachel halten). Mit Szenen rufen die Schalter 3–8 [Szenen](#szenen-fx-modus-gig-ansicht-und-pedalansicht) ab.
+  wird (dazu seine Kachel halten). Sobald der Schalter lange genug gehalten ist, leuchtet seine Kachel mit dem Namen
+  des zweiten Presets. Mit Szenen rufen die Schalter 3–8 [Szenen](#szenen-fx-modus-gig-ansicht-und-pedalansicht) ab.
 - Im FX-Modus wechselt ein Effekt mit **zweitem Effekt** (A / B) beim Antippen oder Halten – wie in seinem Editor gewählt.
 - Settings › **Tile layout** ändert die Reihenfolge der Schalter für Presets und FX-Modus (6 oder 8 Felder); Settings ›
   **Footswitches** lernt, welcher Schalter welcher ist, auch den Schalter eines MIDI-Controllers.

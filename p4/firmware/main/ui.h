@@ -77,6 +77,7 @@ enum { UI_AB_HOLD, UI_AB_TAP, UI_AB_PRESS, UI_AB_OFF };
 #define UI_SWITCH_LOST 0x400   // ... but it could not be sent (no phone)
 #define UI_SWITCH_DOWN 0x800   // a footswitch that acts while it is held (auto-wah "Hold") went down ...
 #define UI_SWITCH_UP 0x1000    // ... and up again
+#define UI_SWITCH_ARMED 0x2000 // P4: a switch with a second preset is held long enough - it comes when the switch is let go
 
 // Text input from the on-screen keyboard: 'N' = new name for the current preset; '1'-'4' = save the FX editor's
 // values as FX preset 1-4 under this name ("" deletes it). 'L' = a looper tile from its dialog:
@@ -132,6 +133,7 @@ typedef struct {
     uint8_t bank_colors[6];    // colour index (UI_BANK_COLOR_COUNT)
     uint8_t bank_icons[6];     // symbol: 0 = none, n = PRESET_ICONS[n - 1]
     uint8_t bank_presets2[6];  // P4: the second preset per switch 3-8, loaded when it was held (0 = none)
+    uint8_t hold_armed;        // P4: footswitch 3-8 held long enough for its second preset, not yet let go (0 = none)
     bool looper;         // looper mode: the tiles are the switches of a looper app on a phone
     bool player;         // P4: player mode - the tiles are the player's switches (jam tracks / phone)
     bool phone;          // that phone is connected (Bluetooth MIDI)

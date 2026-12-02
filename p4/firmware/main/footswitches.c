@@ -323,7 +323,7 @@ bool footswitches_start(i2c_master_bus_handle_t bus, footswitch_cb on_press, foo
         pins_load();
         ESP_LOGI(TAG, "SX1509 found at 0x%02X - footswitches active", addresses[i]);
         log_pins();
-        xTaskCreate(footswitch_task, "footswitch", 3072, NULL, 5, NULL);
+        xTaskCreatePinnedToCore(footswitch_task, "footswitch", 3072, NULL, 5, NULL, 1);   // (core 1: see REALTIME.md)
         return true;
     }
 #if NANO_P4
@@ -332,7 +332,7 @@ bool footswitches_start(i2c_master_bus_handle_t bus, footswitch_cb on_press, foo
     direct_configure();
     ESP_LOGI(TAG, "No SX1509 at 0x71/0x70 - footswitches on the header P3 (each switch between its pin and GND)");
     log_pins();
-    xTaskCreate(footswitch_task, "footswitch", 3072, NULL, 5, NULL);
+    xTaskCreatePinnedToCore(footswitch_task, "footswitch", 3072, NULL, 5, NULL, 1);   // (core 1: see REALTIME.md)
     return true;
 #else
     ESP_LOGW(TAG, "No SX1509 at 0x71/0x70 - footswitches off");

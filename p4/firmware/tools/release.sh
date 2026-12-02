@@ -10,7 +10,11 @@ cd "$(dirname "$0")/.."
 VERSION=$(sed -n 's/^set(PROJECT_VER "\(.*\)")/\1/p' CMakeLists.txt)
 OUT="release/nano-controller-p4-$VERSION"
 
+# Always from sdkconfig.defaults: an old build-public/sdkconfig wins over the defaults, and twice it still said 16 MB
+# flash (the board has 32 MB) - the partition table then does not fit and the build stops.
+rm -f build-public/sdkconfig
 idf.py -B build-public -D SDKCONFIG=build-public/sdkconfig -DNANO_PUBLIC=1 build
+grep -q '^CONFIG_ESPTOOLPY_FLASHSIZE="32MB"' build-public/sdkconfig || { echo "build-public is not set for 32 MB flash"; exit 1; }
 mkdir -p release
 (cd build-public && esptool --chip esp32p4 merge-bin -o "../$OUT-full.bin" @flash_args)
 # The update: otadata (0x10000, so the board starts from ota_0) and the firmware (0x20000) in one file. The settings

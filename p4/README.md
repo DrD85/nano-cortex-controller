@@ -36,7 +36,7 @@ two new starting points, a spring tank (Blossom) and a 70s plate (Mind Hall). In
 | **Level** | Measures each preset's loudness (LUFS) and suggests the level that matches the others, with a count-down so you can start playing |
 | **Gain reduction** | The FX editor of a compressor shows how much it is compressing, worked out from its knobs and the Nano's dry input (the Nano does not report it) |
 | **Auto-wah from your playing** | Besides the auto-wah in tempo: a wah that opens with your picking (sensitivity, attack, release), with a live view in the FX editor |
-| **Second preset per switch** | Each bank switch can hold a second preset, loaded when the switch is released after a long press |
+| **Second preset per switch** | Each bank switch can hold a second preset, loaded when the switch is released after a long press. As soon as the switch is held long enough, its tile lights up with the second preset's name (and the first one under it); it stays like that while the second preset plays |
 | **Tiles say how** | A tile's second function is marked with a small **HOLD**, **TAP** or **PRESS** key, the function written below it |
 | **FX mode's own order** | FX mode keeps its own footswitch order (Settings › Tile layout › FX mode): Pre FX 1 and 2 on the top row with Post FX 3 and the looper / tuner, Post FX 1 and 2 below with the reverb switch and the mode. The pedal view numbers its pedals the same way |
 | **Bluetooth** | Through the board's ESP32-C6: the Nano without the cable, MIDI controllers (for example an M-VAVE Chocolate, with MIDI learn), and the [Nano Cortex Editor](https://github.com/DrD85/nano-cortex-editor) through the board (long Bluetooth packets are cut to a size the board's Bluetooth stack can pass on) |

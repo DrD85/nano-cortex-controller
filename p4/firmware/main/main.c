@@ -816,6 +816,7 @@ static void switch_event(switch_track_t *t, int number, footswitch_event_t event
     } else if (waiting[number]) {
         if (event == FOOTSWITCH_HOLD && ((s_release_hold_switches >> number) & 1)) {   // (a second preset: on the release)
             t->long_held[number] = true;
+            command('w', UI_SWITCH_ARMED | number);   // (the tile shows at once that letting go now brings it)
             return;
         }
         waiting[number] = false;
@@ -1129,6 +1130,7 @@ static void banks_load(void)
 }
 
 static void show(void);
+static uint8_t s_hold_armed;   // P4: footswitch held long enough for its second preset, not yet let go (ui_view_t)
 
 // A layout is valid if it shows 6 or 8 fields and lists every switch once.
 static bool layout_valid(int count, const uint8_t *order)
@@ -1747,6 +1749,7 @@ static void show(void)
         view.bank_icons[i] = s_banks[s_bank][i].icon;
         view.bank_presets2[i] = s_bank2[s_bank][i];
     }
+    view.hold_armed = s_hold_armed;
     view.setlist_on = s_setlist.on;
     view.setlist_count = (uint8_t)s_setlist.count;
     memcpy(view.setlist_presets, s_setlist.presets, sizeof(view.setlist_presets));
@@ -5926,6 +5929,15 @@ static void handle_command(char c, int arg)
     case 'w': {
         int number = arg & 0xFF;
         if (number < 1 || number > FOOTSWITCH_COUNT) break;
+        if (arg & UI_SWITCH_ARMED) {   // P4: held long enough for the second preset - shown until the release
+            s_hold_armed = (uint8_t)number;
+            show();
+            break;
+        }
+        if (s_hold_armed) {   // (the release that follows: the second preset, or a press of another switch)
+            s_hold_armed = 0;
+            show();
+        }
         if (arg & (UI_SWITCH_DOWN | UI_SWITCH_UP)) {   // a wah set to "Hold": on while its switch is down
             if (!s_looper && s_fx_mode) wah_hold(number, (arg & UI_SWITCH_DOWN) != 0);
             else if (arg & UI_SWITCH_DOWN) handle_switch(number);   // the mode changed meanwhile: an ordinary press
@@ -8028,7 +8040,7 @@ void app_main(void)
     ui_splash_step(UI_SPLASH_SWITCHES);
     midi_switches_start(on_midi_switch, on_midi_learned);   // (MIDI comes only after the gate, MIDI_GATE_US)
 #ifndef NANO_WEB
-    xTaskCreate(app_task, "app", 6144, NULL, 4, NULL);
+    xTaskCreatePinnedToCore(app_task, "app", 6144, NULL, 4, NULL, 1);   // (core 1: its code is in flash - see REALTIME.md)
     // On core 1 (2026-11-28): the console installs the UART driver, and its interrupt then runs on the core that
     // installed it - not on core 0 with the USB audio (firmware/REALTIME.md rule 2).
     xTaskCreatePinnedToCore(console_task, "console", 3072, NULL, 3, NULL, 1);

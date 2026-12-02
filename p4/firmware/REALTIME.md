@@ -67,9 +67,30 @@ below. They come from measurements, mostly of 2026-11-19 / 26 / 27 / 28 (see UPS
 - **Which stream loses, and how often, is set at each stream start** by the random offset between the capture and
   playback transfer boundaries. So two test runs per build do not decide anything: compare builds over 8 or more
   stream starts (a soak that restarts the streams every 30-60 s).
-- Ranked next steps (not done yet): fix the offset (align both streams' transfers in `_buffer_fill`, run the pipe
-  callbacks after the channel loop in `intr_hdlr_main`); the idle task's watchdog path in flash on core 0
-  (`esp_task_wdt_reset` in a critical section); pin every task that need not be on core 0 to core 1 (app, footswitch,
-  app_tx, nano_tx, ble_start, midi_switch, cover_task, the timer task); BUF_NC after the offset fix; finally keep the
+- Ranked next steps (not done yet): fix the offset (align both streams' transfers in `_buffer_fill`; the pipe
+  callbacks after the channel loop were tried and made it worse, see below); the idle task's watchdog path in flash on core 0
+  (`esp_task_wdt_reset` in a critical section); ~~pin every task that need not be on core 0 to core 1~~ (done
+  2026-12-02, see "Core 0" below); BUF_NC after the offset fix; finally keep the
   isochronous channels running across transfers (the deadline from ~100 µs to >= 1 ms). Scripts:
   not part of the repository.
+
+## Tried and dropped
+
+- **Pipe callbacks after the channel loop** in `intr_hdlr_main` (2026-12-02): compared over 19 stream starts each
+  (a looper soak that restarts the streams every minute). Before: 1 of 19 starts lost a packet (a single Q). With the
+  change: 5 of 19 starts lost playback packets (10 K, audible). Taken out again - the callback of the channel that
+  finished first is what lets the USB task re-submit early; holding it back costs more than it saves for the other
+  channel.
+- Smaller pieces for the screen's cache write-back (2 KB instead of 8, 2026-11-27): no change.
+- BUF_NC, uncached isochronous buffers (2026-11-28): tested twice, no gain.
+
+## Core 0 (2026-12-02)
+
+Only the USB host (`usb_lib`, the audio's `uac2` client task, the USB interrupt) and the Bluetooth bridge's tasks run
+on core 0. Everything else whose code lies in flash is pinned to core 1: `app`, `footswitch`, `app_tx`, `midi_switch`,
+`nano_tx`, `ble_start`, `cover`, the Nano's HID client task `nano_usb` (its callbacks call main.c's `on_message`) and the
+esp_timer task (`CONFIG_ESP_TIMER_TASK_AFFINITY_CPU1`, behind `CONFIG_ESP_TIMER_SHOW_EXPERIMENTAL`). Why: a change in
+main.c that never runs in the audio path (the held second preset's look) moved code and brought back 2-3 lost playback
+packets per test run - flash code running on core 0 stalls that core on a cache miss while the screen writes its frame
+back, and the USB interrupt waits with it. With the tasks moved: two short looper test runs, 0 K and 0 Q (the
+unchanged 1.3.0 the same day: one Q per run). New tasks: core 1, unless they are part of the USB audio and in IRAM.

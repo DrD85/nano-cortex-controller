@@ -548,7 +548,9 @@ void nano_usb_start(nano_message_cb on_message, nano_link_cb on_link)
     };
     ESP_ERROR_CHECK(usb_host_client_register(&cc, &s_client));
     ESP_ERROR_CHECK(usb_host_transfer_alloc(USB_SETUP_PACKET_SIZE + 1 + REPORT_LEN, 0, &s_ctrl));
-    xTaskCreatePinnedToCore(client_task, "nano_usb", 4096, NULL, 19, NULL, 0);
+    // (core 1, 2026-12-02: its transfer callbacks hand the Nano's messages to main.c's on_message, code in flash -
+    // on core 0 a cache miss there under the screen's write-back held up the USB audio interrupt, see REALTIME.md)
+    xTaskCreatePinnedToCore(client_task, "nano_usb", 4096, NULL, 19, NULL, 1);
     ESP_LOGI(TAG, "USB host ready - waiting for the Nano on the USB-A port");
 }
 

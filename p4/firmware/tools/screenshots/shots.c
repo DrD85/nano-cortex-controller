@@ -500,6 +500,23 @@ int main(void)
     ui_show_state(&st, &view);
     s_source = 0;   // (the shots show the phone in the top bar; the board starts with the jam tracks since 2026-11-26)
     shot("01-preset-mode");
+    {   // a held second preset (2026-12-02, draft 17 B): switch 6 = Lead Boost, held = Clean Glass
+        static nano_state_t s2;
+        static ui_view_t v2;
+        s2 = st, v2 = view;
+        v2.bank_presets2[3] = 1, v2.bank_presets2[4] = 0;   // (switch 7 without one: its "Lead Boost" would light too)
+        s2.current_preset = 10;
+        ui_show_state(&s2, &v2);
+        shot("01h-hold-0-first-plays");
+        v2.hold_armed = 6;
+        ui_show_state(&s2, &v2);
+        shot("01h-hold-1-held-long-enough");
+        v2.hold_armed = 0;
+        s2.current_preset = 1;
+        ui_show_state(&s2, &v2);
+        shot("01h-hold-2-second-plays");
+        ui_show_state(&st, &view);
+    }
     open_source(0);
     shot("50-phone");
     lv_obj_set_hidden(s_phone, true);

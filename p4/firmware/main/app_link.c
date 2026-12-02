@@ -512,7 +512,7 @@ void app_link_start(app_write_cb on_write, app_state_cb on_state)
     s_on_state = on_state;
     s_tx_queue = xQueueCreate(24, sizeof(tx_message_t));
     configASSERT(s_tx_queue);
-    xTaskCreate(tx_task, "app_tx", 3072, NULL, 5, NULL);
+    xTaskCreatePinnedToCore(tx_task, "app_tx", 3072, NULL, 5, NULL, 1);   // (core 1: see REALTIME.md)
     nano_link_set_forward(app_link_send_message);
     const esp_timer_create_args_t timer = { .callback = guest_check, .name = "guest" };
     ESP_ERROR_CHECK(esp_timer_create(&timer, &s_guest_timer));

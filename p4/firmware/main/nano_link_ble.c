@@ -1080,7 +1080,7 @@ static void ble_start_task(void *arg)
     ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
     ble_store_config_init();
     app_link_register();   // GATT server for the app bridge (before the host starts)
-    xTaskCreate(writer_task, "nano_tx", 4096, NULL, 5, NULL);
+    xTaskCreatePinnedToCore(writer_task, "nano_tx", 4096, NULL, 5, NULL, 1);   // (core 1: see REALTIME.md)
     nimble_port_freertos_init(host_task);
     for (int i = 0; i < 100 && !s_synced; i++) vTaskDelay(pdMS_TO_TICKS(100));
     if (!s_synced) ESP_LOGE(TAG, "Bluetooth: NimBLE is not in sync with the C6 after 10 s - Bluetooth does not work");
@@ -1101,7 +1101,7 @@ void nano_ble_start(nano_message_cb on_message, nano_link_cb on_link)
     configASSERT(s_rx && s_write_queue && s_app_queue && s_write_ready && s_write_done && s_pending_lock && s_values_lock);
     const esp_timer_create_args_t setup_timer = { .callback = setup_overdue, .name = "nano_setup" };
     ESP_ERROR_CHECK(esp_timer_create(&setup_timer, &s_setup_timer));
-    xTaskCreate(ble_start_task, "ble_start", 4096, NULL, 5, NULL);
+    xTaskCreatePinnedToCore(ble_start_task, "ble_start", 4096, NULL, 5, NULL, 1);
 }
 
 void nano_ble_allow_nano(bool allowed)

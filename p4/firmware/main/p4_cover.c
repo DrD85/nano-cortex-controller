@@ -310,7 +310,7 @@ void p4_cover_start(void)
     s_mx = xSemaphoreCreateMutex();
     s_px = heap_caps_malloc(T * T * 2, MALLOC_CAP_SPIRAM);
     s_pause = pause_now_and_then;
-    if (!s_mx || !s_px || xTaskCreatePinnedToCore(cover_task, "cover", 6144, NULL, 1, NULL, 0) != pdPASS)
+    if (!s_mx || !s_px || xTaskCreatePinnedToCore(cover_task, "cover", 6144, NULL, 1, NULL, 1) != pdPASS)
         ESP_LOGE(TAG, "no memory for the covers");
 }
 

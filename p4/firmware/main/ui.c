@@ -9310,14 +9310,21 @@ static void show_preset_tiles(const nano_state_t *st, const ui_view_t *view)
         const char *name = st->preset_names[preset - 1];
         uint32_t color = BANK_COLORS[view->bank_colors[i] < UI_BANK_COLOR_COUNT ? view->bank_colors[i] : 0];
         int icon = view->bank_icons[i];
-        bool lit = setlist && view->setlist_song >= 0 ? song == view->setlist_song
-                 : preset == st->current_preset || (view->bank_presets2[i] && view->bank_presets2[i] == st->current_preset);   // (its second preset is on: lit too)
-        set_tile(2 + i, caption, st->names_loaded && name[0] ? name : "-", color, lit, false,
-                 icon >= 1 && icon <= PRESET_ICON_COUNT ? PRESET_ICONS[icon - 1].image : NULL, NULL);
         int second = view->bank_presets2[i];
-        if (!setlist && second >= 1 && second <= NANO_PRESETS) {   // under the caption: the second preset, held (P4)
-            const char *n2 = st->preset_names[second - 1];
-            snprintf(s_tile_note_text[2 + i], sizeof(s_tile_note_text[2 + i]), "Hold: %s", st->names_loaded && n2[0] ? n2 : "-");
+        bool has2 = !setlist && second >= 1 && second <= NANO_PRESETS;
+        bool on2 = has2 && second == st->current_preset;      // (P4) the second preset plays
+        bool armed = has2 && view->hold_armed == 3 + i;        // ... or is held long enough: it comes on the release
+        const char *n1 = st->names_loaded && name[0] ? name : "-";
+        const char *n2 = has2 && st->names_loaded && st->preset_names[second - 1][0] ? st->preset_names[second - 1] : "-";
+        bool lit = setlist && view->setlist_song >= 0 ? song == view->setlist_song
+                 : preset == st->current_preset || on2 || armed;   // (its second preset is on: lit too)
+        // A held second preset (P4, user 2026-12-02: "das sieht man kaum, ob es geklappt hat" - draft 17 B): the tile
+        // shows the preset that plays, as soon as the hold is long enough, and under it the one a press brings back.
+        bool swap = on2 || armed;
+        set_tile(2 + i, caption, swap ? n2 : n1, color, lit, false,
+                 icon >= 1 && icon <= PRESET_ICON_COUNT ? PRESET_ICONS[icon - 1].image : NULL, NULL);
+        if (has2) {   // under the caption: the second preset, held (P4) - or, while that plays, the first one, pressed
+            snprintf(s_tile_note_text[2 + i], sizeof(s_tile_note_text[2 + i]), swap ? "Press: %s" : "Hold: %s", swap ? n1 : n2);
             s_tile_note[2 + i] = s_tile_note_text[2 + i];
         }
         int scene = setlist && song < UI_SETLIST_MAX ? view->setlist_scenes[song] : 0;

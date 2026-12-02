@@ -98,3 +98,9 @@ CONFIG_LWIP_TCP_RECVMBOX_SIZE=32
 # installed), and from flash it waited on the cache while the screen wrote back its frame buffer
 # (firmware/REALTIME.md rule 2). About 2.9 KB.
 CONFIG_UART_ISR_IN_IRAM=y
+
+# The timer task runs main.c's ~20 timers - code in flash: on core 1, away from the USB audio interrupt (core 0).
+# (2026-12-02: a change elsewhere in main.c moved that code and the looper test lost playback packets again.)
+# (the choice below needs the "experimental" switch)
+CONFIG_ESP_TIMER_SHOW_EXPERIMENTAL=y
+CONFIG_ESP_TIMER_TASK_AFFINITY_CPU1=y

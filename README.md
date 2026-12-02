@@ -77,7 +77,7 @@ In the default layout of eight fields:
 | **Player** | jam tracks / phone | song list | next album | looper | select previous | play selected | select next | back |
 
 - A preset switch can hold a **second preset**, loaded when the switch is released after a long press (hold its
-  tile to set it). With scenes on, switches 3–8 recall [scenes](#scenes-fx-mode-gig-view-and-pedal-view).
+  tile to set it). As soon as the switch is held long enough, its tile lights up with the second preset's name. With scenes on, switches 3–8 recall [scenes](#scenes-fx-mode-gig-view-and-pedal-view).
 - In FX mode an effect with a **second effect** (A / B) swaps or switches on a tap or a hold, as chosen in its editor.
 - Settings › **Tile layout** changes the order of the presets' and FX mode's switches (6 or 8 fields); Settings ›
   **Footswitches** learns which switch is which, a MIDI controller's switch too.
