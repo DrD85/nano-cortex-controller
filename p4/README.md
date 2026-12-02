@@ -179,7 +179,6 @@ writes in the audio path make it lose packets.
   itself was tested on a computer), and sending loops from the Jam Player 1.6.0
 - New in 1.2.0 and not yet played much: the Lo-Fi kit and its grooves, the live spectrum, saving loops (fetching them
   with the Jam Player was only tried against a simulated board), the player mode's song selection
-- New in 1.1.0 and not yet played much: the gain reduction view and the auto-wah from the playing
 - The Nano Cortex Editor through the board was tried with the board's ESP32-C6 updated to esp_hosted 2.13.1
   (`firmware/main/p4_c6_update.c` says how); with the C6's factory firmware it has not been tried yet
 - The Nano over Bluetooth **without** the cable, and changing between cable and Bluetooth while playing
