@@ -90,7 +90,7 @@ In the default layout of eight fields:
 whole bars of the Nano's tempo, so a take that ends a little early goes on to the bar line. **6** then switches
 between overdub and play, **7** stops and starts, **5** undoes the last overdub (hold: clear). **3** chooses part B: it
 takes over at the end of the loop that plays, and an empty part starts recording there. **4** pauses loop and drums
-together. Up to 22 seconds per part. The board records the Nano's sound from the USB cable and plays the loop back
+together. Up to about 16 seconds per part. The board records the Nano's sound from the USB cable and plays the loop back
 into it, with the round trip taken out. *(The GIF is shortened: the time runs faster than on the board.)*
 
 ### Drums and saving loops

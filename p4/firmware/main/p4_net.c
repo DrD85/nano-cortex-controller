@@ -418,12 +418,17 @@ static esp_err_t upload(httpd_req_t *req)
     s_st.percent = 0;
     taskEXIT_CRITICAL(&s_lock);
 
-    char *buf = heap_caps_malloc(RECV_CHUNK, MALLOC_CAP_SPIRAM);
+    // (2026-12-05, as on the QC board: an unaligned buffer written through stdio's buffer needed a bounce buffer in
+    //  internal DMA memory for every write to the card - with the Wi-Fi on there may be none left ("allocate_dma_buf:
+    //  not enough mem", the upload refused). Now the buffer is cache-line aligned and goes to the card straight from
+    //  PSRAM by DMA - as the loop upload.)
+    char *buf = heap_caps_aligned_alloc(64, RECV_CHUNK, MALLOC_CAP_SPIRAM);
     FILE *f = buf ? fopen(P4_JAM_DIR "/upload.tmp", "wb") : NULL;
     if (!f) {
         free(buf);
         return fail(req, "500 Internal Server Error", "could not write to the card");
     }
+    setvbuf(f, NULL, _IONBF, 0);   // (the 64 KB pieces go to the file system as they are)
     // (2026-11-27: a receive gives one TCP segment, 1-6 KB; written to the card piece by piece that was many small
     //  writes on the SD host the Wi-Fi shares. Now the buffer is filled first and goes to the card in one write.)
     size_t got = 0, fill = 0;

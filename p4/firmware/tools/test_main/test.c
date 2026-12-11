@@ -252,6 +252,7 @@ void p4_parts_choose(int part) { (void)part; }
 void p4_parts_pause(void) { }
 void p4_net_text(char kind, const char *text) { (void)kind; (void)text; }
 void p4_ota_start(void) { }
+void mem_watch_start(void) { }
 
 // ---- the Nano's stand-in ----
 // 64 presets (name, five effects with on / off, the capture's knobs, what the pedal has), the one that plays as an

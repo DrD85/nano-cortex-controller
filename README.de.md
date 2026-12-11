@@ -92,7 +92,7 @@ Presets. In der Standard-Anordnung mit acht Feldern:
 geschlossen – auf ganze Takte im Tempo des Nano gerundet, ein etwas zu früh beendeter Take läuft also bis zum
 Taktstrich weiter. Danach wechselt **6** zwischen Overdub und Play, **7** stoppt und startet, **5** nimmt den letzten
 Overdub zurück (halten: löschen). **3** wählt Part B: er übernimmt am Ende des laufenden Loops, und ein leerer Part
-nimmt dort auf. **4** hält Loop und Drums gemeinsam an. Bis zu 22 Sekunden pro Part. Das Board nimmt den Klang des
+nimmt dort auf. **4** hält Loop und Drums gemeinsam an. Bis zu etwa 16 Sekunden pro Part. Das Board nimmt den Klang des
 Nano über das USB-Kabel auf und spielt den Loop dorthin zurück, die Laufzeit hin und zurück herausgerechnet. *(Das GIF
 ist gekürzt: die Zeit läuft schneller als auf dem Board.)*
 

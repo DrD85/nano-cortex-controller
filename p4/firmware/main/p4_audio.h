@@ -45,6 +45,7 @@ void p4_drums_count_in(bool on);                    // a first take waits for on
 void p4_looper_quantize(bool on);                   // with the drums: takes start and end on their bar lines
 void p4_looper_arm(bool on);                        // Rec arms the empty part: the first note starts the take
 bool p4_drums_on(void);
+bool p4_audio_streaming(void);   // the USB audio's transfers run (2026-12-11, from the QC board)
 
 // ---- the looper's two parts (loop_parts.h) ----
 void p4_parts_choose(int part);                     // 0 = A, 1 = B: at the end of the loop that plays

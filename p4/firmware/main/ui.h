@@ -302,6 +302,7 @@ void ui_set_midi(const ui_midi_t *midi);
 // Start screen (from ui_init until ui_splash_done or a tap): status line and version; NULL keeps the old text.
 void ui_splash_status(const char *status, const char *version);
 void ui_splash_done(void);
+bool ui_splash_up(void);   // the start screen still shows (any task: the audio waits for it to go, p4_audio.c)
 // P4 (2026-11-27): a step of the start reached - its symbol on the start screen lights up. With the presets and the
 // sound both there it closes by itself (at most 12 s after the presets).
 enum { UI_SPLASH_SCREEN, UI_SPLASH_SWITCHES, UI_SPLASH_NANO, UI_SPLASH_PRESETS, UI_SPLASH_DRUMS, UI_SPLASH_SOUND, UI_SPLASH_READY };

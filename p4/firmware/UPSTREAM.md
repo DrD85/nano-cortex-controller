@@ -305,3 +305,35 @@ State: built, host tests pass, **not flashed, not heard on the board** (a WAV de
 - **20 grooves** appended (`drum_grooves.c`, 108 in all): style "Lo-Fi" (14: lo-fi hip-hop, trip-hop, half-time,
   ambient) and six in "Calm" (6/8, 12/8, brushes, slow shuffles). Ten styles, at most 15 in one (the menu's buttons).
 - Host test (`test_drums.c`): lanes, styles, the Lo-Fi kit (made once, plays only once made, levels, highs, memory).
+
+## Brought over from the Quad Cortex board firmware on 2026-12-11
+
+The QC board's own improvements of 2026-12-11. Looper test (soak=1 fxoff=e): two runs passed 39 of 39 (no lost packet, PSRAM >= 4370 KB, lowest internal 87 KB). Committed as P4 1.4.0.
+- **The firmware runs from PSRAM** - `sdkconfig.defaults` (and `build-uart/sdkconfig`): `CONFIG_SPIRAM_XIP_FROM_PSRAM`
+  and `CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY`. Flash reads, writes and erases no longer stop the caches. Costs
+  ~4.2 MB of PSRAM here (the app is 4.1 MB; the QC's 2.8 MB).
+- **Static variables in PSRAM** - `main/psram_bss.lf` (new, in `main/CMakeLists.txt`): ui.c, main.c, p4_jam.c, p4_net.c,
+  midi_ble.c, app_link.c (~56 KB; with lwIP's / NimBLE's the internal .bss went 136 -> 83 KB). Not p4_audio.c,
+  p4_loops.c, nano_audio, nano_link_usb.c or the drivers.
+- `main/ui_mem.c`: LVGL keeps **128 KB** of internal RAM free (was 96). `main/mem_watch.c/.h` (new, started in
+  app_main): "memory low" log lines.
+- **Looper length:** `p4_audio.c` keeps 10.75 MB for the rest (was 6 MB; the 22 s cap held the looper until now): the
+  same ~4.1 MB stay free after the three kits as before (the looper test wants 4000 KB; with 10.4 MB it was 3858).
+  **The user chose to keep all three kits** (computed, acoustic, Lo-Fi), so the parts are **~16.5 s** (were 22 s). Not taken: the QC's `drum_machine_init_empty` (it dropped the
+  computed kit).
+- **Snail start screen** - `main/ui.c` (start screen section), `main/splash_images.h` (generated),
+  `tools/gen_splash_images.py`, `tools/splash_snail.png`: the Nano's seven symbols stay; the snail crawls under them as
+  the start goes on, 5.5 s from the presets to the end ("Loading the drums ..." / "Ready"); the glow is a pre-made
+  image with its opacity stepped (no animated shadow); no fade at the end; `ui_splash_up()`. Draft:
+  `docs/drafts/start-screen-snail-A-B.png`. Not taken: the wait for the pictures (`pedal_assets_busy`) - the Nano
+  board maps its pictures from the flash and makes no copies.
+- **Audio after the start screen** - `p4_audio.c` drums_task: the SOUND step is lit when the board is calm, then the
+  audio waits until the start screen has gone (+0.5 s, at most 30 s more).
+- **Response:** `main.c` - the tile's flash after the action (handle_switch, the held A/B and second preset, wah hold);
+  `footswitches.c` - the "Footswitch N" log line after the press is handed on. `nano_link_ble.c`: a stored MIDI
+  controller looked for at full radio time from "Bluetooth ready" until the USB audio runs (at most 20 s;
+  `p4_audio_streaming()` new in p4_audio.c/.h) - the QC measured no gain after a reset; it costs nothing before the audio.
+- Not taken, and why: the 256-byte flash reads (`pedal_assets.c`, `qc_info.c` - the Nano maps its pictures, and with
+  XIP reads cost nothing); the deferred mode store / `p4_sound_idle` (the Nano stores the scene mode / pedal view at
+  once on the user's press, and with XIP a store measured here cost nothing - see below); `lat.c` (measuring only); the screen session's PPA copy (flickered, off);
+  qc_proto / qc_link / qc_info / mc8 / hcd_dwc. Also still open from 2026-12-05: the QC's faster Wi-Fi (64 KB window).

@@ -89,6 +89,7 @@ static nano_state_t s_state;
 #include "p4_audio.h"
 #include "p4_net.h"
 #include "p4_ota.h"
+#include "mem_watch.h"
 float p4_nano_tempo(void) { return s_state.tempo; }   // for the looper's bar lines (p4_audio.c)
 #endif
 static esp_timer_handle_t s_refresh_timer;
@@ -2489,9 +2490,9 @@ static void wah_hold(int number, bool down)
 {
     int slot = number - 3;
     if (slot < 0 || slot >= NANO_FX_SLOTS || !s_state.fx_known || !s_state.fx_type[slot]) return;
-    if (down) ui_flash_tile(number - 1);
     app_sync_later();
     set_fx(slot, down);
+    if (down) ui_flash_tile(number - 1);   // (after the message: handle_switch)
     show();
     schedule_refresh(300);
 }
@@ -4810,10 +4811,12 @@ static void mode_switch(void)
     show();
 }
 
+// (2026-12-11, from the QC board's response measurements: the tile's flash comes AFTER the action. Its screen lock
+//  waits for the frame being drawn, VSYNC included - 20 ms median, 33 ms at most - and the message to the Nano waited
+//  with it. On the QC the command then went out 5.5 ms after the press instead of 26.5 ms.)
 static void handle_switch(int number)
 {
     if (looper_switch(number)) return;
-    ui_flash_tile(number - 1);
     if (number == 1) {
         mode_switch();
     } else if (number == 2) {
@@ -4837,6 +4840,7 @@ static void handle_switch(int number)
         if (preset) select_preset(preset);
         else ui_show_message("This switch is empty - hold its tile to choose a preset.");
     }
+    ui_flash_tile(number - 1);   // (after the action - see above)
 }
 
 // Footswitch learn: 'D' from the screen (1-8 learn, 0 cancel, -1 default order), 'Z' = result from the
@@ -5942,13 +5946,13 @@ static void handle_command(char c, int arg)
             if (!s_looper && s_fx_mode) wah_hold(number, (arg & UI_SWITCH_DOWN) != 0);
             else if (arg & UI_SWITCH_DOWN) handle_switch(number);   // the mode changed meanwhile: an ordinary press
         } else if ((arg & UI_SWITCH_HOLD) && s_fx_mode && number >= 3 && number <= 7 && ab_used(number - 3) && ab_mode(number - 3) != UI_AB_OFF) {
-            ui_flash_tile(number - 1);   // held: A <-> B - or on / off, if a tap swaps
-            if (ab_mode(number - 3) == UI_AB_TAP) toggle_fx(number - 3);
+            if (ab_mode(number - 3) == UI_AB_TAP) toggle_fx(number - 3);   // held: A <-> B - or on / off, if a tap swaps
             else if (ab_mode(number - 3) != UI_AB_PRESS) ab_swap(number - 3);
+            ui_flash_tile(number - 1);   // (after the action: handle_switch)
         } else if ((arg & UI_SWITCH_HOLD) && !s_fx_mode && !s_scene_mode && !setlist_used() && number >= 3 && s_bank2[s_bank][number - 3]) {
-            ui_flash_tile(number - 1);   // P4: held (and let go): the switch's second preset
+            select_preset(s_bank2[s_bank][number - 3]);   // P4: held (and let go): the switch's second preset
+            ui_flash_tile(number - 1);   // (after the action: handle_switch)
             ESP_LOGI(TAG, "Switch %d held: second preset %d", number, s_bank2[s_bank][number - 3]);
-            select_preset(s_bank2[s_bank][number - 3]);
         } else if ((arg & UI_SWITCH_HOLD) && number == 2) {   // held: scenes <-> presets, as the scenes button
             if (!s_tuner_on) {
                 ui_flash_tile(1);
@@ -8064,6 +8068,9 @@ void app_main(void)
              (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
              (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024),
              (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
+#ifdef NANO_P4
+    mem_watch_start();   // ("memory low" lines when the lowest free internal RAM drops by 1 KB - REALTIME.md rule 7)
+#endif
 #ifndef NANO_WEB
     nvs_stats_t stats;   // banks, FX presets, second effects and scenes share this store
     if (nvs_get_stats(NULL, &stats) == ESP_OK) {

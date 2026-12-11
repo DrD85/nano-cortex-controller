@@ -1,0 +1,27 @@
+# The static (zeroed) variables of the screen and app code in PSRAM instead of internal RAM (2026-12-11, taken from
+# the QC board; REALTIME.md rule 7). From the map of 1.3.1: ui.c 24 KB, main.c 18 KB, p4_jam.c 8.5 KB, p4_net.c 3.7 KB,
+# midi_ble.c / app_link.c 1.4 KB.
+# Safe because none of these files has code that runs while the caches are off (no IRAM_ATTR, no interrupt) and the
+# firmware runs from PSRAM (CONFIG_SPIRAM_XIP_FROM_PSRAM): flash work no longer switches the caches off. Only tasks
+# on core 1 touch them. NOT here: p4_audio.c, p4_loops.c and components/nano_audio (the sound path, internal RAM
+# only), nano_link_usb.c (USB transfers), board_p4.c / footswitches.c / pedal_assets.c (drivers).
+# Needs CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY (sdkconfig.defaults); without it they stay in internal RAM.
+
+[scheme:nano_psram_bss]
+entries:
+    if ESP_ALLOW_BSS_SEG_EXTERNAL_MEMORY = y:
+        bss -> extern_ram
+        common -> extern_ram
+    else:
+        bss -> dram0_bss
+        common -> dram0_bss
+
+[mapping:nano_main_psram_bss]
+archive: libmain.a
+entries:
+    ui (nano_psram_bss)
+    main (nano_psram_bss)
+    p4_jam (nano_psram_bss)
+    p4_net (nano_psram_bss)
+    midi_ble (nano_psram_bss)
+    app_link (nano_psram_bss)

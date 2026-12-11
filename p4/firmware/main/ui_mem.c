@@ -12,7 +12,9 @@
 #ifdef ESP_PLATFORM
 #include "esp_heap_caps.h"
 
-#define UI_INTERNAL_RESERVE (96 * 1024)   // internal RAM that stays free of the screen's objects
+// (128 KB since 2026-12-11, as on the QC board: with the static buffers moved to PSRAM (psram_bss.lf) the screen's
+// objects took the freed internal RAM - there it left 63 KB free, lowest 52 KB, and Wi-Fi on takes ~26 KB more.)
+#define UI_INTERNAL_RESERVE (128 * 1024)   // internal RAM that stays free of the screen's objects
 
 static void *ui_alloc(size_t size)
 {

@@ -175,7 +175,10 @@ static bool load_acoustic_kit(drum_machine_t *d)
     if (size > DRUMKIT_MAX || size > part->size) return false;
     uint8_t *file = heap_caps_malloc(size, MALLOC_CAP_SPIRAM);
     if (!file) { ESP_LOGE(TAG, "drums: no memory for the acoustic kit (%u KB)", (unsigned)(size / 1024)); return false; }
-    for (size_t at = 0; at < size; at += 65536) {   // (in pieces: the other tasks run between them)
+    // In pieces: the other tasks run between them. The firmware runs from PSRAM (CONFIG_SPIRAM_XIP_FROM_PSRAM), so
+    // these reads no longer switch the caches off; without XIP they did, in windows of up to 16 KB, and on the QC board
+    // the panel went pale cyan in bursts while the kit was read (2026-12-11, filmed).
+    for (size_t at = 0; at < size; at += 65536) {
         size_t n = size - at < 65536 ? size - at : 65536;
         if (esp_partition_read(part, at, file + at, n) != ESP_OK) { free(file); return false; }
         vTaskDelay(pdMS_TO_TICKS(20));   // (one tick was not enough: the idle task's watchdog spoke twice while it read, 2026-11-26)
@@ -1015,10 +1018,14 @@ void p4_audio_show(void)
     }
     p4_spectrum_start();   // the EQ editor's live spectrum (a task that sleeps until the editor asks; draft 2026-11-28)
 
-    // the looper takes what PSRAM is left after the screen, keeping 6 MB for the rest (the drums take 2.3 MB of it),
-    // at most 45 s in all: two parts of 22 s
+    // the looper takes what PSRAM is left after the screen, keeping 10.75 MB for the rest, at most 45 s in all: two
+    // parts of 22 s. (2026-12-11: the rest needs ~10.75 MB - computed kit 2.3 MB, acoustic kit 3.9 MB, and the ~4.1 MB
+    // that were left after them before (the Lo-Fi kit's 1.1 MB come out of it when it is chosen; the looper test wants
+    // 4000 KB left: with 10.4 MB it was 3858 KB). Until then 6 MB were kept and the 22 s cap held the looper. With the
+    // firmware in PSRAM (CONFIG_SPIRAM_XIP_FROM_PSRAM, ~4.2 MB) the parts are ~16.5 s; the user chose to keep all
+    // three kits.)
     size_t free_b = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
-    size_t keep = 6u << 20, per_frame = 8 * sizeof(int16_t);   // two parts, each two stereo buffers
+    size_t keep = (10u << 20) + (768u << 10), per_frame = 8 * sizeof(int16_t);   // two parts, each two stereo buffers
     uint32_t frames = free_b > keep ? (uint32_t)((free_b - keep) / per_frame) : 0;
     if (frames > LOOPER_MAX_S * 48000 / 2) frames = LOOPER_MAX_S * 48000 / 2;
     int16_t *mem = frames >= 5 * 48000 ? heap_caps_malloc((size_t)frames * per_frame, MALLOC_CAP_SPIRAM) : NULL;
@@ -1084,8 +1091,14 @@ static void drums_task(void *arg)
         ESP_LOGE(TAG, "drums: no memory for the kit");
     }
     vTaskDelay(pdMS_TO_TICKS(1000));
-    ESP_LOGI(TAG, "the board is calm: the Nano's audio may start");
     ui_splash_step(UI_SPLASH_SOUND);
+    // ... and until the start screen has gone, plus 0.5 s for the main screen's first whole draw (2026-12-11, from the
+    // QC board, at most 30 s more): started inside the start screen's last frames the QC board got 21-36 repeated
+    // capture frames in 3 of 6 starts.
+    bool waited = false;
+    for (int i = 0; i < 300 && ui_splash_up(); i++) vTaskDelay(pdMS_TO_TICKS(100)), waited = true;
+    if (waited) vTaskDelay(pdMS_TO_TICKS(500));
+    ESP_LOGI(TAG, "the board is calm: the Nano's audio may start");
     uac2_host_hold(false);
     vTaskDelete(NULL);
 }
@@ -1166,6 +1179,12 @@ void p4_drums_count_in(bool on)
     s_count_in = on;
     loop_parts_set_count_in(&s_parts, on);
     drums_store();
+}
+bool p4_audio_streaming(void)
+{
+    uac2_host_stats_t us;
+    uac2_host_stats(&us);
+    return us.streaming;
 }
 bool p4_drums_on(void)
 {

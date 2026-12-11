@@ -292,10 +292,10 @@ static void footswitch_task(void *arg)
                 ESP_LOGI(TAG, "%s %d pressed (no footswitch assigned)", PIN_KIND, pin_name(pin));
                 continue;
             }
-            ESP_LOGI(TAG, "Footswitch %d (%s %d)", number, PIN_KIND, pin_name(pin));
             down[number] = true;
             down_since[number] = xTaskGetTickCount();
             if (s_on_press) s_on_press(number, FOOTSWITCH_PRESS);
+            ESP_LOGI(TAG, "Footswitch %d (%s %d)", number, PIN_KIND, pin_name(pin));   // (after the press is on its way, 2026-12-11)
         }
     }
 }

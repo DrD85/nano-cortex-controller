@@ -27,6 +27,9 @@
 #include "esp_hosted.h"
 #include "app_link.h"
 #include "p4_c6_update.h"
+#ifdef NANO_P4
+#include "p4_audio.h"   // (p4_audio_streaming)
+#endif
 
 static const char *TAG = "nano_ble";
 
@@ -116,7 +119,8 @@ static bool s_security_tried;
 static bool s_synced;
 static volatile bool s_connecting;                 // a GAP connect procedure is running (Nano or other)
 static volatile bool s_scan_other, s_scan_other_fast;
-static int s_scan_mode;                            // running scan: 0 none, 1 fast, 2 slow
+static int s_scan_mode;                            // running scan: 0 none, 1 fast, 2 slow, 3 the start's (see s_boost)
+static volatile bool s_boost;                      // the start: the slow scan at full radio time (ble_start_task)
 static nano_link_adv_cb s_adv_hook;
 
 // The controller's writes go first: the app's (mostly reads after a change) wait while the controller has something
@@ -208,7 +212,7 @@ static void scan_update(void)
         // While the Nano link is being set up (connect, MTU, discovery) the radio belongs to it.
         bool nano_busy = s_conn != BLE_HS_CONN_HANDLE_NONE && !s_ready;
         if ((s_nano_allowed && s_conn == BLE_HS_CONN_HANDLE_NONE) || (s_scan_other && s_scan_other_fast && !nano_busy)) want = 1;
-        else if (s_scan_other && !nano_busy) want = 2;
+        else if (s_scan_other && !nano_busy) want = s_boost ? 3 : 2;
     }
     if (want == s_scan_mode && (want == 0) == !ble_gap_disc_active()) return;
     if (ble_gap_disc_active()) ble_gap_disc_cancel();
@@ -220,6 +224,9 @@ static void scan_update(void)
     if (want == 2) {
         params.itvl = 0x00A0;     // 100 ms
         params.window = 0x0010;   // 10 ms
+    } else if (want == 3) {
+        params.itvl = 0x0030;     // 30 ms
+        params.window = 0x0030;   // all of it
     }
     int rc = ble_gap_disc(s_own_addr_type, BLE_HS_FOREVER, &params, gap_event, NULL);
     if (rc != 0) {
@@ -1084,6 +1091,19 @@ static void ble_start_task(void *arg)
     nimble_port_freertos_init(host_task);
     for (int i = 0; i < 100 && !s_synced; i++) vTaskDelay(pdMS_TO_TICKS(100));
     if (!s_synced) ESP_LOGE(TAG, "Bluetooth: NimBLE is not in sync with the C6 after 10 s - Bluetooth does not work");
+#ifdef NANO_P4
+    // A stored MIDI controller looked for at full radio time until the USB audio runs (at most 20 s), then the slow
+    // scan (10 %) again (2026-12-11, from the QC board: the slow window catches only every tenth advert; the audio is
+    // not running yet, so the full scan costs it nothing. The QC measured no gain after a reset - the MC8 advertises
+    // again only ~15 s after a lost link - it may help at a cold start.)
+    if (s_synced) {
+        s_boost = true;
+        scan_update();
+        for (int i = 0; i < 200 && !p4_audio_streaming(); i++) vTaskDelay(pdMS_TO_TICKS(100));
+        s_boost = false;
+        scan_update();
+    }
+#endif
     vTaskDelete(NULL);
 }
 

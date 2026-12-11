@@ -128,6 +128,17 @@ static bool mount(void)
         return false;
     }
     sdmmc_card_print_info(stdout, card);
+    // The card's DMA needs buffers on a cache line; any other (the file system's own sector buffers) went through a
+    // bounce buffer taken from internal DMA memory per write - with the Wi-Fi on there may not be enough of it (an
+    // upload refused on the QC board, 2026-12-05). One fixed bounce buffer in PSRAM (the P4's card DMA reads and writes
+    // PSRAM) instead. (The driver uses its whole allocated size: taken only when that is a whole number of cache lines.)
+    void *bounce = heap_caps_aligned_alloc(64, 16 * 1024, MALLOC_CAP_SPIRAM);
+    if (bounce && heap_caps_get_allocated_size(bounce) % 64 == 0) card->host.dma_aligned_buffer = bounce;
+    else {
+        ESP_LOGW(TAG, "card: no bounce buffer in PSRAM (%u bytes) - small writes take internal memory",
+                 bounce ? (unsigned)heap_caps_get_allocated_size(bounce) : 0u);
+        free(bounce);
+    }
     mkdir(P4_JAM_DIR, 0775);   // (an existing folder stays as it is)
     return true;
 }

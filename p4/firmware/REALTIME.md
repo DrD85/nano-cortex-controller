@@ -36,11 +36,19 @@ below. They come from measurements, mostly of 2026-11-19 / 26 / 27 / 28 (see UPS
    `main/p4_loops.c`: saving loops while they play).
 5. **No flash writes while the sound runs, unless measured.** A flash write or erase stops both caches. Settings are
    written only on a user's action; NVS blobs are copied to PSRAM; a new store write gets a 'W' / 'E' trace check.
+   Since 2026-12-11 the firmware runs from PSRAM (`CONFIG_SPIRAM_XIP_FROM_PSRAM`, from the QC board): a flash read,
+   write or erase then only takes a mutex and no longer stops the caches (on the QC board: settings stores without a
+   lost packet, no panel washes while the 4 MB drum kit is read). The rule stays: writes only on a user's action, and
+   a new write still gets its trace check. If XIP is ever turned off, flash reads stop the caches as well (read in
+   small pieces then, as the QC board's `pedal_assets.c` did).
 6. **Screen work stays bounded.** No full-screen redraws in a loop, no animations that redraw large areas every frame,
    no unchanged LVGL style sets (they invalidate the whole object). Big pictures are made once (PSRAM), not scaled on
    every redraw.
 7. **Internal RAM reserve:** keep the lowest free internal memory at 48 KB or more (the looper test checks it). Code
-   moved into IRAM comes out of the same pool.
+   moved into IRAM comes out of the same pool. Since 2026-12-11 the static variables of ui.c, main.c, p4_jam.c, p4_net.c,
+   midi_ble.c and app_link.c lie in PSRAM (`main/psram_bss.lf` - never a file whose data an interrupt or the audio
+   path touches), LVGL keeps 128 KB free (`main/ui_mem.c`), and `main/mem_watch.c` logs "memory low" when the
+   lowest free internal RAM drops by 1 KB.
 
 ## Before a change goes in (every feature, every refactor)
 

@@ -104,3 +104,13 @@ CONFIG_UART_ISR_IN_IRAM=y
 # (the choice below needs the "experimental" switch)
 CONFIG_ESP_TIMER_SHOW_EXPERIMENTAL=y
 CONFIG_ESP_TIMER_TASK_AFFINITY_CPU1=y
+
+# Internal RAM (2026-12-11, from the QC board; REALTIME.md rule 7: lowest free >= 48 KB): the screen's and the app's
+# static variables go to PSRAM (main/psram_bss.lf; lwIP's / NimBLE's too).
+CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
+# The firmware runs from PSRAM, not from the flash (2026-12-11, from the QC board): code and constants are copied to
+# PSRAM at the start. A flash read, write or erase then no longer switches the caches off (spi_flash_os_func_app.c
+# takes a mutex only), so NVS writes, page erases and the drum kit's read cannot stop the USB interrupt any more. On
+# the QC board this ended the lost packets at settings saves and the pale washes on the panel while the acoustic kit
+# was read. Costs the firmware's size in PSRAM: the looper gets less (p4_audio.c).
+CONFIG_SPIRAM_XIP_FROM_PSRAM=y

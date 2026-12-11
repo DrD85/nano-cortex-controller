@@ -8575,25 +8575,52 @@ static void close_expression(void);
 // ---- start screen (2026-11-27): the seven symbols light up one after another as the board gets ready - screen,
 //      footswitches, the Nano found, its presets, the drum kit, the sound; then it goes (or a tap). The newest one
 //      glows softly; those not reached yet stay dark. ----
+// The snail (2026-12-11, from the QC board, where the user approved it - the user's daughter's drawing,
+// splash_images.h): it crawls along a line under the symbols, its trail behind it, as far as the start has come - each
+// step lets it crawl to that step's mark at once, and on slowly towards the next one while the step lasts. Once the
+// presets are in, it crawls to the end in SPLASH_LAST_MS (the drums are made behind it) and the start screen goes.
+// What the QC board taught (2026-12-11, on the board):
+// - the glow is an image made beforehand (tools/gen_splash_images.py), its opacity stepped by a timer: as an animated
+//   LVGL shadow it was blurred anew every frame (~80 ms a frame there);
+// - no fade at the end (one cut, one redraw): a fade draws the whole screen through a layer several times - the
+//   screen flickered wildly;
+// - the Nano's audio starts only once the start screen has gone (p4_audio.c drums_task, ui_splash_up): started
+//   inside its last frames, the QC board got repeated capture frames in 3 of 6 starts.
+// Its moves go by the clock, not by the refreshes, so a slow start cannot stretch it. The start screen lies on the
+// main screen and covers it whole (no radius, opaque): LVGL starts every redraw at it, nothing beneath is drawn.
+#include "splash_images.h"
 #define SPLASH_ICONS 7
-static lv_obj_t *s_splash_sq[SPLASH_ICONS];
+#define SPLASH_SIZE 62             // the symbols
+#define SPLASH_GAP 26
+#define SPLASH_TOP 246
+#define SPLASH_X0 217              // the snail's line: under the seven symbols, as wide as they are
+#define SPLASH_X1 807
+#define SPLASH_FOOT 430
+#define SPLASH_LILA 0xC4A0FF       // (the drawing's purple, lighter)
+#define SPLASH_STEP_MS 40          // the snail's moves (a small area: the snail, the trail)
+#define SPLASH_FAST 3000           // per 10000 of the line a second towards a step's mark
+#define SPLASH_CREEP 250           // per 10000 a second on towards the next one
+#define SPLASH_LAST_MS 5500        // after the presets: this long to crawl to the end (the user on the QC board: the
+#define SPLASH_END_MS 7000         // snail 5 s longer; the drums are made behind it), and at most this long
+#define SPLASH_GLOW_MS 80          // the glow's steps (up 0.9 s, down 0.9 s, as the shadow's animation was)
+static lv_obj_t *s_splash_sq[SPLASH_ICONS], *s_splash_glow[SPLASH_ICONS];
+static lv_obj_t *s_splash_snail, *s_splash_trail, *s_splash_trail_glow;
 static uint32_t s_splash_color[SPLASH_ICONS];
 static unsigned s_splash_mask;      // UI_SPLASH_* reached
-static lv_timer_t *s_splash_timer;  // closes it: all reached, or the fallback after the presets
-
-static void splash_glow(void *obj, int32_t v)
-{
-    lv_obj_set_style_shadow_opa(obj, (lv_opa_t)v, 0);
-}
+static lv_timer_t *s_splash_crawl;
+static int s_splash_pos, s_splash_mark, s_splash_next, s_splash_frame;   // per 10000 of the line
+static int s_splash_last;           // the last stretch's speed (per 10000 a second): from where the snail is, SPLASH_LAST_MS
+static uint32_t s_splash_start, s_splash_done, s_splash_moved, s_splash_glowed;   // ticks (s_splash_done 0: not yet)
 
 static void splash_hide(void)
 {
     if (!s_splash) return;
-    if (s_splash_timer) lv_timer_delete(s_splash_timer), s_splash_timer = NULL;
-    for (int i = 0; i < SPLASH_ICONS; i++) if (s_splash_sq[i]) lv_anim_delete(s_splash_sq[i], splash_glow), s_splash_sq[i] = NULL;
-    lv_obj_fade_out(s_splash, 400, 0);
-    lv_obj_delete_delayed(s_splash, 450);
+    if (s_splash_crawl) lv_timer_delete(s_splash_crawl), s_splash_crawl = NULL;
+    lv_obj_delete_async(s_splash);   // (also from its own tap; no fade - see above)
     s_splash = s_splash_status = s_splash_version = NULL;
+    s_splash_snail = s_splash_trail = s_splash_trail_glow = NULL;
+    memset(s_splash_sq, 0, sizeof(s_splash_sq));
+    memset(s_splash_glow, 0, sizeof(s_splash_glow));
 }
 
 static void on_splash_tap(lv_event_t *e)
@@ -8601,18 +8628,19 @@ static void on_splash_tap(lv_event_t *e)
     splash_hide();
 }
 
-static void splash_timer_cb(lv_timer_t *t)
+bool ui_splash_up(void) { return *(lv_obj_t *volatile *)&s_splash != NULL; }   // (any task: p4_audio.c)
+
+// Ticks since a tick taken earlier, never "negative" (a tick taken as lv_tick_get() | 1 may lie 1 ms ahead: plain
+// lv_tick_elaps then gives ~4e9 - on the QC board the start screen went at once, 2026-12-11).
+static uint32_t splash_since(uint32_t tick)
 {
-    (void)t;
-    s_splash_timer = NULL;   // (one-shot: LVGL deletes it)
-    splash_hide();
+    int32_t d = (int32_t)(lv_tick_get() - tick);
+    return d > 0 ? (uint32_t)d : 0;
 }
 
 // Lit: the symbol in its colour; not yet: a dark square with the symbol in its colour, dimmed.
 static void splash_show_steps(void)
 {
-    int newest = -1;
-    for (int i = 0; i < SPLASH_ICONS; i++) if (s_splash_mask & (1u << i)) newest = i;
     for (int i = 0; i < SPLASH_ICONS; i++) {
         lv_obj_t *sq = s_splash_sq[i];
         if (!sq) continue;
@@ -8621,22 +8649,66 @@ static void splash_show_steps(void)
         set_color_prop(sq, LV_STYLE_BG_COLOR, lit ? c : blend(c, 0x000000, 0.16f));
         set_color_prop(sq, LV_STYLE_BORDER_COLOR, lit ? c : blend(c, 0x000000, 0.40f));
         set_color_prop(lv_obj_get_child(sq, 0), LV_STYLE_IMAGE_RECOLOR, lit ? ink_for(c) : blend(c, 0x000000, 0.55f));
-        lv_anim_delete(sq, splash_glow);
-        if (i == newest && s_splash_mask != (1u << SPLASH_ICONS) - 1) {   // the newest: a soft, slow glow
-            lv_anim_t a;
-            lv_anim_init(&a);
-            lv_anim_set_var(&a, sq);
-            lv_anim_set_exec_cb(&a, splash_glow);
-            lv_anim_set_values(&a, 20, 120);
-            lv_anim_set_duration(&a, 900);
-            lv_anim_set_reverse_duration(&a, 900);
-            lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
-            lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
-            lv_anim_start(&a);
-        } else {
-            lv_obj_set_style_shadow_opa(sq, lit ? 45 : 0, 0);
+    }
+}
+
+// The glows: the newest lit symbol's breathes (20-120, 0.9 s up and down), the other lit ones 45, the rest none.
+static void splash_glow_step(void)
+{
+    s_splash_glowed = lv_tick_get();
+    int newest = -1;
+    for (int i = 0; i < SPLASH_ICONS; i++) if (s_splash_mask & (1u << i)) newest = i;
+    bool all = s_splash_mask == (1u << SPLASH_ICONS) - 1;
+    uint32_t t = lv_tick_elaps(s_splash_start) % 1800;
+    float k = t < 900 ? t / 900.0f : (1800 - t) / 900.0f;
+    int breath = 20 + (int)(100 * (0.5f - 0.5f * cosf(k * 3.14159265f)));   // (ease in and out)
+    for (int i = 0; i < SPLASH_ICONS; i++) {
+        if (!s_splash_glow[i]) continue;
+        int opa = !(s_splash_mask & (1u << i)) ? 0 : i == newest && !all ? breath : 45;
+        int now = lv_obj_get_style_image_opa(s_splash_glow[i], 0);
+        if (opa > now + 2 || opa < now - 2 || (opa == 0) != (now == 0)) lv_obj_set_style_image_opa(s_splash_glow[i], (lv_opa_t)opa, 0);
+    }
+}
+
+static void splash_step_to(int mark, int next)   // (per mille; only forward)
+{
+    if (mark * 10 > s_splash_mark) s_splash_mark = mark * 10;
+    if (next * 10 > s_splash_next) s_splash_next = next * 10;
+}
+
+static void splash_crawl(lv_timer_t *t)
+{
+    (void)t;
+    if (!s_splash) return;
+    if (lv_tick_elaps(s_splash_glowed) >= SPLASH_GLOW_MS) splash_glow_step();
+    if (s_splash_done) {
+        const char *st = s_splash_mask & (1u << UI_SPLASH_DRUMS) ? "Ready" : "Loading the drums ...";
+        if (strcmp(lv_label_get_text(s_splash_status), st)) {
+            lv_label_set_text(s_splash_status, st);
+            lv_obj_align(s_splash_status, LV_ALIGN_TOP_MID, 0, SPLASH_FOOT + 24);
+        }
+        if (splash_since(s_splash_done) >= SPLASH_END_MS) {
+            splash_hide();
+            return;
         }
     }
+    uint32_t dt = LV_MIN(lv_tick_elaps(s_splash_moved), 500);
+    int pos = s_splash_pos;
+    if (pos < s_splash_mark) pos += LV_MIN((int)(SPLASH_FAST * dt / 1000), s_splash_mark - pos);
+    else if (pos < s_splash_next) pos += LV_MIN((int)((s_splash_done ? s_splash_last : SPLASH_CREEP) * dt / 1000), s_splash_next - pos);
+    if (pos == s_splash_pos) {   // (resting, or too little to show: nothing to draw)
+        if (pos >= s_splash_next) s_splash_moved = lv_tick_get();
+        return;
+    }
+    s_splash_moved = lv_tick_get();
+    s_splash_pos = pos;
+    int frame = (int)(lv_tick_get() / 160) % SPLASH_SNAIL_FRAMES;   // a crawl: four frames, 0.64 s
+    if (frame != s_splash_frame) lv_image_set_src(s_splash_snail, &splash_snail[s_splash_frame = frame]);
+    int x = SPLASH_X0 + (SPLASH_X1 - (SPLASH_SNAIL_W - 2 * SPLASH_SNAIL_PAD) - SPLASH_X0) * pos / 10000;
+    lv_obj_set_x(s_splash_snail, x - SPLASH_SNAIL_PAD);
+    lv_obj_set_width(s_splash_trail, x + 10 - SPLASH_X0);   // (to its tail)
+    lv_obj_set_width(s_splash_trail_glow, x + 10 - SPLASH_X0);
+    if (pos >= 10000) splash_hide();   // (at the end: the start screen goes with it there)
 }
 
 static void build_splash(lv_obj_t *screen)
@@ -8647,7 +8719,7 @@ static void build_splash(lv_obj_t *screen)
         { NANO_ICON_MODULATION, 0x8A5CFF }, { NANO_ICON_PITCH, 0xFFD236 }, { NANO_ICON_FILTER, 0x87DAFF },
         { NANO_ICON_REVERB, 0x00FFDD },
     };
-    const int count = SPLASH_ICONS, size = 62, gap = 26;
+    const int count = SPLASH_ICONS, size = SPLASH_SIZE, gap = SPLASH_GAP;
     s_splash = lv_obj_create(screen);
     lv_obj_remove_style_all(s_splash);
     lv_obj_set_size(s_splash, SCREEN_W, SCREEN_H);
@@ -8666,24 +8738,60 @@ static void build_splash(lv_obj_t *screen)
     lv_obj_align(sub, LV_ALIGN_TOP_MID, 7, 168);
 
     int x = (SCREEN_W - count * size - (count - 1) * gap) / 2;
+    for (int i = 0; i < count; i++) {   // (the glows first: each lies behind its symbol)
+        lv_obj_t *g = s_splash_glow[i] = lv_image_create(s_splash);
+        lv_image_set_src(g, &splash_glow);
+        lv_obj_set_pos(g, x + i * (size + gap) - (SPLASH_GLOW_W - size) / 2, SPLASH_TOP - (SPLASH_GLOW_W - size) / 2);
+        lv_obj_set_style_image_recolor(g, lv_color_hex(GLOW[i].color), 0);
+        lv_obj_set_style_image_recolor_opa(g, LV_OPA_COVER, 0);
+        lv_obj_set_style_image_opa(g, 0, 0);
+    }
     for (int i = 0; i < count; i++) {
         lv_obj_t *sq = icon_square(s_splash, size);
-        lv_obj_set_pos(sq, x + i * (size + gap), 246);
+        lv_obj_set_pos(sq, x + i * (size + gap), SPLASH_TOP);
         set_icon_square(sq, GLOW[i].color, NANO_ICONS[GLOW[i].icon], true);
         lv_obj_set_style_border_width(sq, 2, 0);
-        lv_obj_set_style_shadow_color(sq, lv_color_hex(GLOW[i].color), 0);
-        lv_obj_set_style_shadow_width(sq, 30, 0);
-        lv_obj_set_style_shadow_spread(sq, 2, 0);
-        lv_obj_set_style_shadow_opa(sq, 0, 0);
         s_splash_sq[i] = sq;
         s_splash_color[i] = GLOW[i].color;
     }
+    // the snail's line, its trail, the snail
+    lv_obj_t *line = lv_obj_create(s_splash);
+    lv_obj_remove_style_all(line);
+    lv_obj_set_pos(line, SPLASH_X0, SPLASH_FOOT - 1);
+    lv_obj_set_size(line, SPLASH_X1 - SPLASH_X0, 2);
+    lv_obj_set_style_bg_color(line, lv_color_hex(0x2A2D31), 0);
+    lv_obj_set_style_bg_opa(line, LV_OPA_COVER, 0);
+    s_splash_trail_glow = lv_obj_create(s_splash);   // (a soft edge round the trail - no shadow, see above)
+    lv_obj_remove_style_all(s_splash_trail_glow);
+    lv_obj_set_pos(s_splash_trail_glow, SPLASH_X0, SPLASH_FOOT - 5);
+    lv_obj_set_size(s_splash_trail_glow, 10, 10);
+    lv_obj_set_style_radius(s_splash_trail_glow, 5, 0);
+    lv_obj_set_style_bg_color(s_splash_trail_glow, lv_color_hex(SPLASH_LILA), 0);
+    lv_obj_set_style_bg_opa(s_splash_trail_glow, 50, 0);
+    s_splash_trail = lv_obj_create(s_splash);
+    lv_obj_remove_style_all(s_splash_trail);
+    lv_obj_set_pos(s_splash_trail, SPLASH_X0, SPLASH_FOOT - 2);
+    lv_obj_set_size(s_splash_trail, 10, 4);
+    lv_obj_set_style_radius(s_splash_trail, 2, 0);
+    lv_obj_set_style_bg_color(s_splash_trail, lv_color_hex(SPLASH_LILA), 0);
+    lv_obj_set_style_bg_opa(s_splash_trail, 190, 0);
+    s_splash_snail = lv_image_create(s_splash);
+    lv_image_set_src(s_splash_snail, &splash_snail[0]);
+    lv_obj_set_pos(s_splash_snail, SPLASH_X0 - SPLASH_SNAIL_PAD, SPLASH_FOOT - (SPLASH_SNAIL_H - SPLASH_SNAIL_PAD));
+    lv_obj_set_style_image_recolor(s_splash_snail, lv_color_hex(SPLASH_LILA), 0);
+    lv_obj_set_style_image_recolor_opa(s_splash_snail, LV_OPA_COVER, 0);
+    s_splash_pos = s_splash_mark = s_splash_next = s_splash_frame = 0;
+    s_splash_done = 0;
+    s_splash_start = s_splash_moved = s_splash_glowed = lv_tick_get();
     s_splash_mask = 1u << UI_SPLASH_SCREEN;
     splash_show_steps();
+    splash_step_to(100, 140);
+    splash_glow_step();
+    s_splash_crawl = lv_timer_create(splash_crawl, SPLASH_STEP_MS, NULL);
 
     s_splash_status = label(s_splash, HINT_FONT, MUTED);
     lv_obj_set_style_text_letter_space(s_splash_status, 2, 0);
-    lv_obj_align(s_splash_status, LV_ALIGN_TOP_MID, 0, 360);
+    lv_obj_align(s_splash_status, LV_ALIGN_TOP_MID, 0, SPLASH_FOOT + 24);
     s_splash_version = label(s_splash, &ui_font_14, 0x5A5A5A);
     lv_obj_align(s_splash_version, LV_ALIGN_BOTTOM_RIGHT, -16, -12);
 }
@@ -8691,9 +8799,9 @@ static void build_splash(lv_obj_t *screen)
 void ui_splash_status(const char *status, const char *version)
 {
     lvgl_port_lock(0);
-    if (s_splash && status) {
+    if (s_splash && status && !s_splash_done) {   // (the last stretch says what it waits for: splash_crawl)
         lv_label_set_text(s_splash_status, status);
-        lv_obj_align(s_splash_status, LV_ALIGN_TOP_MID, 0, 360);
+        lv_obj_align(s_splash_status, LV_ALIGN_TOP_MID, 0, SPLASH_FOOT + 24);
     }
     if (s_splash && version) lv_label_set_text(s_splash_version, version);
     lvgl_port_unlock();
@@ -8701,17 +8809,24 @@ void ui_splash_status(const char *status, const char *version)
 
 void ui_splash_step(int step)
 {
+    // where the snail crawls at each step, and on towards (per mille of the line)
+    static const int16_t MARK[SPLASH_ICONS][2] = {
+        { 100, 140 }, { 200, 300 }, { 400, 650 }, { 700, 1000 }, { 0, 0 }, { 0, 0 }, { 0, 0 },
+    };
     if (step < 0 || step >= SPLASH_ICONS) return;
     lvgl_port_lock(0);
     if (s_splash) {
         s_splash_mask |= 1u << step;
         bool presets = s_splash_mask & (1u << UI_SPLASH_PRESETS), sound = s_splash_mask & (1u << UI_SPLASH_SOUND);
-        if (presets && sound) s_splash_mask = (1u << SPLASH_ICONS) - 1;   // ready: all of them, a moment, then away
+        if (presets && sound) s_splash_mask = (1u << SPLASH_ICONS) - 1;   // ready: all of them
         splash_show_steps();
-        if (s_splash_timer) lv_timer_delete(s_splash_timer), s_splash_timer = NULL;
-        if (presets) {   // away when all is there (0.7 s to see it) - with the presets, at most 12 s later
-            s_splash_timer = lv_timer_create(splash_timer_cb, sound ? 700 : 12000, NULL);
-            lv_timer_set_repeat_count(s_splash_timer, 1);
+        splash_glow_step();
+        if (MARK[step][1]) splash_step_to(MARK[step][0], MARK[step][1]);
+        if (presets && !s_splash_done) {   // the last stretch: from where the snail is to the end in SPLASH_LAST_MS
+            s_splash_done = lv_tick_get();
+            s_splash_mark = s_splash_pos;   // (no dash: it crawls on from here)
+            s_splash_last = LV_MAX((10000 - s_splash_pos) * 1000 / SPLASH_LAST_MS, 1);
+            splash_step_to(0, 1000);
         }
     }
     lvgl_port_unlock();

@@ -3,7 +3,8 @@
 # The Nano: USB while its cable is in, Bluetooth otherwise (nano_link.c chooses, nano_link_usb.c / nano_link_ble.c).
 # Bluetooth (the Nano without cable, MIDI controller, app bridge, phone MIDI) through the ESP32-C6 (esp_hosted).
 set(srcs "main.c" "nano_link.c" "nano_link_usb.c" "nano_link_ble.c" "midi_ble.c" "app_link.c" "phone_midi.c" "nano_state.c" "board_p4.c" "p4_audio.c" "p4_spectrum.c" "p4_jam.c" "p4_loops.c" "p4_cover.c" "tjpgd/tjpgd.c" "p4_net.c" "p4_ota.c" "p4_c6_update.c" "ui.c" "ui_fonts.c"
-         "footswitches.c" "midi_switches.c" "fx_models.c" "fx_focus.c" "fx_info.c" "preset_icons.c" "library.c" "ui_mem.c" "pedal_assets.c")
+         "footswitches.c" "midi_switches.c" "fx_models.c" "fx_focus.c" "fx_info.c" "preset_icons.c" "library.c" "ui_mem.c" "pedal_assets.c"
+         "mem_watch.c")
 
 # Own builds may use private artwork from main/private (ignored by git). A published build: -DNANO_PUBLIC=1.
 # (fx_neural: an own build's presets for the info page, tools/gen_neural.py; the published one has none)
@@ -20,7 +21,8 @@ idf_component_register(SRCS ${srcs}
                        REQUIRES bt nvs_flash esp_app_format esp_driver_uart esp_driver_usb_serial_jtag esp_driver_gpio esp_driver_ledc
                                 esp_driver_i2c esp_driver_i2s esp_lcd esp_timer esp_partition spi_flash esp_hw_support nano_audio
                                 fatfs sdmmc esp_driver_sdmmc esp_http_server esp_netif esp_event esp_wifi app_update esp_mm
-                       EMBED_TXTFILES "web/upload.html")
+                       EMBED_TXTFILES "web/upload.html"
+                       LDFRAGMENTS "psram_bss.lf")   # (static buffers of the screen / app code in PSRAM, 2026-12-11, from the QC board)
 target_compile_definitions(${COMPONENT_LIB} PRIVATE NANO_P4=1)
 
 # LVGL's memory functions are in ui_mem.c (CONFIG_LV_USE_CUSTOM_MALLOC).
